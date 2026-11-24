@@ -30,17 +30,20 @@ internal sealed class WebhookDeliveryJob(
                 logger.LogError(ex, "The webhooks' delivery failed; it runs again after its interval.");
             }
 
-            await WaitForNext(stoppingToken);
+            if (!await WaitForNext(stoppingToken))
+                return;
         }
     }
 
-    private async Task WaitForNext(CancellationToken stoppingToken)
+    // false when the host stops
+    private async Task<bool> WaitForNext(CancellationToken stoppingToken)
     {
         try {
             await signal.Wait(options.Value.PollInterval, stoppingToken);
+            return true;
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
-            // the loop ends
+            return false;
         }
     }
 }

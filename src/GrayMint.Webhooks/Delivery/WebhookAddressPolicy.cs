@@ -15,7 +15,7 @@ internal static class WebhookAddressPolicy
 
     // IANA's special-purpose IPv4 addresses: this machine, private and shared networks, link-local (a cloud's
     // metadata service among them), documentation, benchmarks, multicast and what is reserved
-    private static readonly IPNetwork[] NonPublicIpv4Networks = [
+    private static readonly IReadOnlyList<IPNetwork> NonPublicIpv4Networks = [
         IPNetwork.Parse("0.0.0.0/8"), IPNetwork.Parse("10.0.0.0/8"), IPNetwork.Parse("100.64.0.0/10"),
         IPNetwork.Parse("127.0.0.0/8"), IPNetwork.Parse("169.254.0.0/16"), IPNetwork.Parse("172.16.0.0/12"),
         IPNetwork.Parse("192.0.0.0/24"), IPNetwork.Parse("192.0.2.0/24"), IPNetwork.Parse("192.88.99.0/24"),
@@ -30,7 +30,7 @@ internal static class WebhookAddressPolicy
 
     // IANA's special-purpose addresses inside it: protocol assignments, a tunnel into IPv4 among them, and
     // documentation
-    private static readonly IPNetwork[] NonPublicIpv6Networks = [
+    private static readonly IReadOnlyList<IPNetwork> NonPublicIpv6Networks = [
         IPNetwork.Parse("2001::/23"), IPNetwork.Parse("2001:db8::/32"), IPNetwork.Parse("3fff::/20")
     ];
 

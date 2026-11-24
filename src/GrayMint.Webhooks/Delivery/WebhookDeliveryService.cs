@@ -90,10 +90,15 @@ public sealed class WebhookDeliveryService
                 turns.Remove(turn);
                 var kind = await turn;
                 isLookDue |= kind != null;
-                if (kind == WebhookSendKind.Succeeded)
-                    succeededCount++;
-                else if (kind is WebhookSendKind.Failed or WebhookSendKind.FailedForGood or WebhookSendKind.GivenUp)
-                    failedCount++;
+                switch (kind) {
+                    case WebhookSendKind.Succeeded:
+                        succeededCount++;
+                        break;
+
+                    case WebhookSendKind.Failed or WebhookSendKind.FailedForGood or WebhookSendKind.GivenUp:
+                        failedCount++;
+                        break;
+                }
             }
         }
         catch {

@@ -11,10 +11,15 @@ namespace GrayMint.Webhooks.Delivery;
 // One message's turn: it is claimed for this delivery alone, its subscriber is looked up, it is sent, and what came
 // of it is written. A claim's hold lasts as long as the three steps after it may take together (the way to the
 // request, the request, the write), so a delivery is done with a message before another may take it.
-internal sealed class WebhookTurn
+internal sealed class WebhookTurn(
+    IServiceScopeFactory serviceScopeFactory,
+    WebhookSender sender,
+    WebhookDeliveryOptions options,
+    TimeProvider timeProvider,
+    ILogger<WebhookTurn> logger)
 {
     // how long a message waits when the host could not get it ready, such as on a database that is down for a while
-    private static readonly TimeSpan NotReadyDelay = TimeSpan.FromMinutes(1);
+    private static readonly TimeSpan PostponedDelay = TimeSpan.FromMinutes(1);
 
     // An outcome is written within this, even while the host stops: a message that was sent and not written would be
     // sent again.
@@ -24,22 +29,6 @@ internal sealed class WebhookTurn
     // error to its subscriber.
     private const string LookupFailedError = "The host could not look up the message's subscriber; the message waits.";
     private const string LateError = "The host took too long to get the message ready; the message waits.";
-
-    private readonly IServiceScopeFactory _serviceScopeFactory;
-    private readonly WebhookSender _sender;
-    private readonly WebhookDeliveryOptions _options;
-    private readonly TimeProvider _timeProvider;
-    private readonly ILogger<WebhookTurn> _logger;
-
-    public WebhookTurn(IServiceScopeFactory serviceScopeFactory, WebhookSender sender, WebhookDeliveryOptions options,
-        TimeProvider timeProvider, ILogger<WebhookTurn> logger)
-    {
-        _serviceScopeFactory = serviceScopeFactory;
-        _sender = sender;
-        _options = options;
-        _timeProvider = timeProvider;
-        _logger = logger;
-    }
 
     // A message that may go now: pending, due, held by no delivery, and with no older pending message of its
     // subscriber and subject, which goes first. An older one that fails keeps the later ones waiting until it is
@@ -56,12 +45,12 @@ internal sealed class WebhookTurn
     // null: the message was not this delivery's to take, or was its own no more when its outcome came
     public async Task<WebhookSendKind?> Run(long messageId, CancellationToken cancellationToken)
     {
-        await using var scope = _serviceScopeFactory.CreateAsyncScope();
+        await using var scope = serviceScopeFactory.CreateAsyncScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<WebhooksDbContext>();
         var hostDatabase = scope.ServiceProvider.GetService<HostDatabase>();
 
         // taken before the claim reads the clock: the hold is counted from there, and so is the way to the request
-        var startTimestamp = _timeProvider.GetTimestamp();
+        var startTimestamp = timeProvider.GetTimestamp();
         var lockToken = Guid.CreateVersion7();
         var message = await Claim(dbContext, hostDatabase, messageId, lockToken, cancellationToken);
         if (message == null)
@@ -77,8 +66,8 @@ internal sealed class WebhookTurn
     private async Task<MessageModel?> Claim(WebhooksDbContext dbContext, HostDatabase? hostDatabase, long messageId,
         Guid lockToken, CancellationToken cancellationToken)
     {
-        var now = _timeProvider.GetUtcNow().UtcDateTime;
-        var lockedUntil = now + _options.StartTimeout + _options.AttemptTimeout + OutcomeSaveTimeout;
+        var now = timeProvider.GetUtcNow().UtcDateTime;
+        var lockedUntil = now + options.StartTimeout + options.AttemptTimeout + OutcomeSaveTimeout;
 
         await using var session = await WebhookSession.Begin(dbContext, hostDatabase, isWrite: false, cancellationToken);
         var claimed = await dbContext.Messages
@@ -100,14 +89,14 @@ internal sealed class WebhookTurn
     private async Task<WebhookSendResult> Send(IServiceProvider scopeServices, MessageModel message, long startTimestamp,
         CancellationToken cancellationToken)
     {
-        if (message.ExpirationTime <= _timeProvider.GetUtcNow().UtcDateTime)
+        if (message.ExpirationTime <= timeProvider.GetUtcNow().UtcDateTime)
             return new WebhookSendResult {
                 Kind = WebhookSendKind.GivenUp, Error = "The message expired before it was delivered."
             };
 
         // a lookup that hangs, as on a database that is gone, ends here and frees its slot
         using var lookupTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        lookupTimeout.CancelAfter(_options.StartTimeout);
+        lookupTimeout.CancelAfter(options.StartTimeout);
         try {
             var subscriber = await scopeServices.GetRequiredService<IWebhookSubscribers>()
                 .Find(message.ToDto(), lookupTimeout.Token);
@@ -117,13 +106,13 @@ internal sealed class WebhookTurn
 
             // The hold leaves this long to get to the request. After a claim that waited on the database, or a lookup
             // that ran on past its token, a request could still be under way when another delivery takes the message.
-            var startDuration = _timeProvider.GetElapsedTime(startTimestamp);
-            if (startDuration <= _options.StartTimeout)
-                return await _sender.Send(message, subscriber, cancellationToken);
+            var startDuration = timeProvider.GetElapsedTime(startTimestamp);
+            if (startDuration <= options.StartTimeout)
+                return await sender.Send(message, subscriber, cancellationToken);
 
-            _logger.LogError(
+            logger.LogError(
                 "A webhook was ready to go only after {StartDuration} seconds, and it has {StartTimeout}; it waits. MessageId: {MessageId}",
-                startDuration.TotalSeconds, _options.StartTimeout.TotalSeconds, WebhookIds.FormatMessageId(message.Uid));
+                startDuration.TotalSeconds, options.StartTimeout.TotalSeconds, WebhookIds.FormatMessageId(message.Uid));
 
             return new WebhookSendResult { Kind = WebhookSendKind.Postponed, Error = LateError };
         }
@@ -132,7 +121,7 @@ internal sealed class WebhookTurn
         }
         catch (Exception ex) {
             // the host's own failure, not the receiver's: it costs the message no attempt
-            _logger.LogError(ex, "Could not look up the subscriber of a webhook; it waits. MessageId: {MessageId}",
+            logger.LogError(ex, "Could not look up the subscriber of a webhook; it waits. MessageId: {MessageId}",
                 WebhookIds.FormatMessageId(message.Uid));
 
             return new WebhookSendResult { Kind = WebhookSendKind.Postponed, Error = LookupFailedError };
@@ -145,7 +134,7 @@ internal sealed class WebhookTurn
     private async Task<bool> SaveOutcome(WebhooksDbContext dbContext, HostDatabase? hostDatabase, MessageModel message,
         Guid lockToken, WebhookSendResult result)
     {
-        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        var now = timeProvider.GetUtcNow().UtcDateTime;
         var attemptCount = message.AttemptCount + (result.IsAttempt ? 1 : 0);
         var retryTime = result.Kind == WebhookSendKind.Failed ? FindRetryTime(message, attemptCount, now) : null;
         var status = result.Kind switch {
@@ -156,7 +145,7 @@ internal sealed class WebhookTurn
             _ => throw new InvalidOperationException($"Unknown kind of a webhook's outcome: {result.Kind}.")
         };
 
-        var nextAttemptTime = result.Kind == WebhookSendKind.Postponed ? now + NotReadyDelay : retryTime ?? message.NextAttemptTime;
+        var nextAttemptTime = result.Kind == WebhookSendKind.Postponed ? now + PostponedDelay : retryTime ?? message.NextAttemptTime;
         var completedTime = status == WebhookMessageStatus.Pending ? (DateTime?)null : now;
         var lastAttemptTime = result.IsAttempt ? result.AttemptTime : message.LastAttemptTime;
         var lastStatusCode = result.IsAttempt ? result.StatusCode : message.LastStatusCode;
@@ -185,7 +174,7 @@ internal sealed class WebhookTurn
                 .SetProperty(x => x.CompletedTime, completedTime), timeout.Token);
 
         if (written == 0) {
-            _logger.LogWarning("A webhook's outcome was not written, as its delivery held it no more. MessageId: {MessageId}",
+            logger.LogWarning("A webhook's outcome was not written, as its delivery held it no more. MessageId: {MessageId}",
                 WebhookIds.FormatMessageId(message.Uid));
 
             return false;
@@ -213,10 +202,10 @@ internal sealed class WebhookTurn
     // wait, or when the wait would end at the message's expiry or after it: the message is given up.
     private DateTime? FindRetryTime(MessageModel message, int attemptCount, DateTime now)
     {
-        if (attemptCount > _options.RetryDelays.Count)
+        if (attemptCount > options.RetryDelays.Count)
             return null;
 
-        var retryTime = now + _options.RetryDelays[attemptCount - 1];
+        var retryTime = now + options.RetryDelays[attemptCount - 1];
         return retryTime >= message.ExpirationTime ? null : retryTime;
     }
 
@@ -225,11 +214,11 @@ internal sealed class WebhookTurn
         var messageId = WebhookIds.FormatMessageId(message.Uid);
         switch (result.Kind) {
             case WebhookSendKind.Succeeded:
-                _logger.LogDebug("A webhook was delivered. MessageId: {MessageId}", messageId);
+                logger.LogDebug("A webhook was delivered. MessageId: {MessageId}", messageId);
                 break;
 
             case WebhookSendKind.Failed:
-                _logger.LogWarning(
+                logger.LogWarning(
                     "A webhook's attempt failed. MessageId: {MessageId}, Attempt: {AttemptCount}, GivenUp: {IsGivenUp}, Error: {Error}",
                     messageId, attemptCount, status == WebhookMessageStatus.Failed, result.Error);
 
@@ -237,8 +226,16 @@ internal sealed class WebhookTurn
 
             case WebhookSendKind.FailedForGood:
             case WebhookSendKind.GivenUp:
-                _logger.LogWarning("A webhook was given up. MessageId: {MessageId}, Error: {Error}", messageId, result.Error);
+                logger.LogWarning("A webhook was given up. MessageId: {MessageId}, Error: {Error}", messageId, result.Error);
                 break;
+
+            // a postponed turn logged its cause as it happened, and a canceled one has nothing to say
+            case WebhookSendKind.Postponed:
+            case WebhookSendKind.Canceled:
+                break;
+
+            default:
+                throw new InvalidOperationException($"Unknown kind of a webhook's outcome: {result.Kind}.");
         }
     }
 

@@ -34,27 +34,7 @@ internal static class WebhooksSetup
                 await databaseCreator.CreateAsync(cancellationToken);
         }
 
-        // the tables and their version are made together, or neither
-        await using (var session = await WebhookSession.Begin(dbContext, hostDatabase, isWrite: true,
-                         cancellationToken)) {
-            var tableCount = await CountTables(dbContext, cancellationToken);
-            if (tableCount == 0) {
-                await dbContext.GetService<IRelationalDatabaseCreator>().CreateTablesAsync(cancellationToken);
-                dbContext.Metadata.Add(new MetadataModel {
-                    MetadataId = WebhooksDbContext.MetadataRowId, SchemaVersion = WebhooksSchema.Version
-                });
-
-                await dbContext.SaveChangesAsync(cancellationToken);
-                dbContext.ChangeTracker.Clear();
-            }
-            else if (tableCount != TableCount)
-                throw new InvalidOperationException(
-                    $"Only some of the webhooks' tables are in the schema {WebhooksSchema.Name}, and the setup " +
-                    "doesn't know how they came to be so. It changed nothing.");
-
-            await session.Commit(cancellationToken);
-        }
-
+        await CreateTables(dbContext, hostDatabase, cancellationToken);
         await ThrowIfNotReady(dbContext, hostDatabase, cancellationToken);
     }
 
@@ -82,6 +62,32 @@ internal static class WebhooksSetup
                 $"The webhooks' tables in the schema {WebhooksSchema.Name} are of version " +
                 $"{(versions.Length == 0 ? "none" : string.Join(" and ", versions))}, and this build of the module " +
                 $"works on version {WebhooksSchema.Version}.");
+    }
+
+    // The tables and their version are made together, or neither, when none of the tables is there; in a session of
+    // its own, over before ThrowIfNotReady begins one.
+    private static async Task CreateTables(WebhooksDbContext dbContext, HostDatabase? hostDatabase,
+        CancellationToken cancellationToken)
+    {
+        await using var session = await WebhookSession.Begin(dbContext, hostDatabase, isWrite: true,
+            cancellationToken);
+
+        var tableCount = await CountTables(dbContext, cancellationToken);
+        if (tableCount == 0) {
+            await dbContext.GetService<IRelationalDatabaseCreator>().CreateTablesAsync(cancellationToken);
+            dbContext.Metadata.Add(new MetadataModel {
+                MetadataId = WebhooksDbContext.MetadataRowId, SchemaVersion = WebhooksSchema.Version
+            });
+
+            await dbContext.SaveChangesAsync(cancellationToken);
+            dbContext.ChangeTracker.Clear();
+        }
+        else if (tableCount != TableCount)
+            throw new InvalidOperationException(
+                $"Only some of the webhooks' tables are in the schema {WebhooksSchema.Name}, and the setup " +
+                "doesn't know how they came to be so. It changed nothing.");
+
+        await session.Commit(cancellationToken);
     }
 
     // A strategy that retries on failure refuses a transaction begun outside it, so every call that writes would

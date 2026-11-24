@@ -24,7 +24,7 @@ public class OptionsTest
             var exception = Assert.ThrowsExactly<ArgumentException>(
                 () => new ServiceCollection().AddGrayMintWebhookDelivery(configure));
 
-            StringAssert.StartsWith(exception.Message, message);
+            Assert.StartsWith(message, exception.Message);
         }
     }
 
@@ -35,11 +35,11 @@ public class OptionsTest
         using var serviceProvider = services.BuildServiceProvider();
         var options = serviceProvider.GetRequiredService<IOptions<WebhookDeliveryOptions>>().Value;
 
-        CollectionAssert.AreEqual(
-            new[] {
+        Assert.AreSequenceEqual(
+            [
                 TimeSpan.FromSeconds(5), TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(30), TimeSpan.FromHours(2),
                 TimeSpan.FromHours(5), TimeSpan.FromHours(10), TimeSpan.FromHours(10)
-            }, options.RetryDelays.ToArray());
+            ], options.RetryDelays.ToArray());
 
         Assert.IsFalse(options.AllowInsecureTargets, "a host's own network is closed to its subscribers unless a test opens it");
     }

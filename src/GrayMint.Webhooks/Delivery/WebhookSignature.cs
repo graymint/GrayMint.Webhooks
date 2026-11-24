@@ -23,12 +23,12 @@ internal static class WebhookSignature
         var signed = Encoding.UTF8.GetBytes(
             $"{messageId}.{unixSeconds.ToString(CultureInfo.InvariantCulture)}.{payload}");
 
-        return string.Join(' ', secrets.Select(x => "v1," + Convert.ToBase64String(HMACSHA256.HashData(GetKey(x), signed))));
+        return string.Join(' ', secrets.Select(x => "v1," + Convert.ToBase64String(HMACSHA256.HashData(GetKey(x).Span, signed))));
     }
 
     // A secret is base64, with "whsec_" before it or not, which is how the specification's libraries read every
     // secret: one read as plain text here would sign what they refuse.
-    private static byte[] GetKey(string secret)
+    private static ReadOnlyMemory<byte> GetKey(string secret)
     {
         var text = secret.AsSpan();
         var encoded = text.StartsWith(SecretPrefix) ? text[SecretPrefix.Length..] : text;
@@ -36,6 +36,6 @@ internal static class WebhookSignature
         if (!Convert.TryFromBase64Chars(encoded, key, out var keyLength) || keyLength == 0)
             throw new FormatException("A signing secret of the subscriber is empty, or is not base64.");
 
-        return key[..keyLength];
+        return key.AsMemory(0, keyLength);
     }
 }

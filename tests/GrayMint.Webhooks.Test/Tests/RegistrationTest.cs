@@ -16,10 +16,12 @@ public class RegistrationTest(TestContext testContext)
     [EveryDatabase]
     public async Task Host_that_delivers_does_not_start_without_its_subscribers(TestDatabaseProvider provider)
     {
-        await using var host = await TestWebhookHost.Create(provider, CancellationToken);
+        await using var host = await TestWebhookHost.Create(provider, cancellationToken: CancellationToken);
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddGrayMintWebhooks();
+        // the provider that calls it is disposed before host
+        // ReSharper disable once AccessToDisposedClosure
         services.AddGrayMintWebhooksDb(options => host.UseDatabase(options));
         services.AddGrayMintWebhookDelivery();
         await using var serviceProvider = services.BuildServiceProvider();
@@ -50,32 +52,36 @@ public class RegistrationTest(TestContext testContext)
     public async Task Delivery_registers_by_itself_what_every_host_of_the_module_has_and_nothing_twice(
         TestDatabaseProvider provider)
     {
-        await using var host = await TestWebhookHost.Create(provider, CancellationToken);
+        await using var host = await TestWebhookHost.Create(provider, cancellationToken: CancellationToken);
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton<IWebhookSubscribers>(host.Subscribers);
         services.AddGrayMintWebhookDelivery();
         services.AddGrayMintWebhooks();
+        // the provider that calls it is disposed before host
+        // ReSharper disable once AccessToDisposedClosure
         services.AddGrayMintWebhooksDb(options => host.UseDatabase(options));
         await using var serviceProvider = services.BuildServiceProvider();
 
         // the start's check comes before the job, so a host that can't deliver stops before its first look
         var hostedServices = serviceProvider.GetServices<IHostedService>().ToArray();
-        CollectionAssert.AreEqual(new[] { typeof(WebhooksStartup), typeof(WebhookDeliveryJob) },
+        Assert.AreSequenceEqual([typeof(WebhooksStartup), typeof(WebhookDeliveryJob)],
             hostedServices.Select(x => x.GetType()).ToArray());
 
         await hostedServices[0].StartAsync(CancellationToken);
         await using var scope = serviceProvider.CreateAsyncScope();
-        Assert.AreEqual(1, scope.ServiceProvider.GetServices<WebhookMessageService>().Count());
+        Assert.HasCount(1, scope.ServiceProvider.GetServices<WebhookMessageService>());
     }
 
     [TestMethod]
     [EveryDatabase]
     public async Task Host_that_only_queues_starts_without_subscribers_and_sends_nothing(TestDatabaseProvider provider)
     {
-        await using var host = await TestWebhookHost.Create(provider, CancellationToken);
+        await using var host = await TestWebhookHost.Create(provider, cancellationToken: CancellationToken);
         var services = new ServiceCollection();
         services.AddGrayMintWebhooks();
+        // the provider that calls it is disposed before host
+        // ReSharper disable once AccessToDisposedClosure
         services.AddGrayMintWebhooksDb(options => host.UseDatabase(options));
         await using var serviceProvider = services.BuildServiceProvider();
 

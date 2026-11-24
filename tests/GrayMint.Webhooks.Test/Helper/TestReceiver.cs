@@ -15,14 +15,6 @@ public sealed class TestReceiver : IAsyncDisposable
     private readonly ConcurrentQueue<TestReceivedRequest> _requests = new();
     private readonly ConcurrentDictionary<string, int> _pathStatusCodes = new();
 
-    private TestReceiver(WebApplication app)
-    {
-        _app = app;
-    }
-
-    public Uri BaseUri => new(_app.Urls.Single());
-    public IReadOnlyList<TestReceivedRequest> Requests => [.. _requests];
-
     // what it answers, to any path that has no status of its own
     public int StatusCode { get; set; } = StatusCodes.Status200OK;
 
@@ -34,6 +26,14 @@ public sealed class TestReceiver : IAsyncDisposable
 
     // runs after a request is kept and before it is answered
     public Func<TestReceivedRequest, Task>? BeforeAnswer { get; set; }
+
+    private TestReceiver(WebApplication app)
+    {
+        _app = app;
+    }
+
+    public Uri BaseUri => new(_app.Urls.Single());
+    public IReadOnlyList<TestReceivedRequest> Requests => [.. _requests];
 
     public static Task<TestReceiver> Start(CancellationToken cancellationToken)
     {

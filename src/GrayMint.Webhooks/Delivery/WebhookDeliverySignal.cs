@@ -17,6 +17,8 @@ internal sealed class WebhookDeliverySignal
 
     public Task Wait(TimeSpan timeout, CancellationToken cancellationToken)
     {
+        // no lock: a semaphore's wait is safe from any thread, and the lock only keeps a Set's look and release one step
+        // ReSharper disable once InconsistentlySynchronizedField
         return _semaphore.WaitAsync(timeout, cancellationToken);
     }
 }

@@ -56,8 +56,9 @@ public sealed class TestWebhookHost : IAsyncDisposable
         Services = services.BuildServiceProvider();
     }
 
-    public static async Task<TestWebhookHost> Create(TestDatabaseProvider provider, CancellationToken cancellationToken,
-        Action<WebhookDeliveryOptions>? configureDelivery = null, bool onHostConnection = false, bool delivers = true)
+    public static async Task<TestWebhookHost> Create(TestDatabaseProvider provider,
+        Action<WebhookDeliveryOptions>? configureDelivery = null, bool onHostConnection = false, bool delivers = true,
+        CancellationToken cancellationToken = default)
     {
         var host = new TestWebhookHost(provider, null, onHostConnection, delivers, configureDelivery);
         try {
@@ -138,8 +139,8 @@ public sealed class TestWebhookHost : IAsyncDisposable
         await scope.ServiceProvider.GetRequiredService<TestShopDbContext>().Database.EnsureCreatedAsync(cancellationToken);
     }
 
-    public async Task<WebhookMessage> Queue(Uri url, CancellationToken cancellationToken, string? subject = null,
-        TimeSpan? lifetime = null, string subscriberId = SubscriberId)
+    public async Task<WebhookMessage> Queue(Uri url, string? subject = null, TimeSpan? lifetime = null,
+        string subscriberId = SubscriberId, CancellationToken cancellationToken = default)
     {
         await using var scope = Services.CreateAsyncScope();
         return await scope.ServiceProvider.GetRequiredService<WebhookMessageService>().Create(
@@ -153,16 +154,16 @@ public sealed class TestWebhookHost : IAsyncDisposable
             }, cancellationToken);
     }
 
-    public async Task<WebhookMessage> Get(string messageId, CancellationToken cancellationToken,
-        string subscriberId = SubscriberId)
+    public async Task<WebhookMessage> Get(string messageId, string subscriberId = SubscriberId,
+        CancellationToken cancellationToken = default)
     {
         await using var scope = Services.CreateAsyncScope();
         return await scope.ServiceProvider.GetRequiredService<WebhookMessageService>()
             .Get(subscriberId, messageId, cancellationToken);
     }
 
-    public async Task<IReadOnlyList<WebhookAttempt>> GetAttempts(string messageId, CancellationToken cancellationToken,
-        string subscriberId = SubscriberId)
+    public async Task<IReadOnlyList<WebhookAttempt>> GetAttempts(string messageId, string subscriberId = SubscriberId,
+        CancellationToken cancellationToken = default)
     {
         await using var scope = Services.CreateAsyncScope();
         return await scope.ServiceProvider.GetRequiredService<WebhookMessageService>()
@@ -183,6 +184,8 @@ public sealed class TestWebhookHost : IAsyncDisposable
         return new WebhooksDbContext(options.Options);
     }
 
+    // A deadline of its own, not the test's token: a cancelled test must still drop its database. A minute ends only
+    // a drop the server never answers.
     public async ValueTask DisposeAsync()
     {
         await Services.DisposeAsync();
@@ -190,7 +193,8 @@ public sealed class TestWebhookHost : IAsyncDisposable
             return;
 
         await using var dbContext = CreateDbContext();
-        await dbContext.Database.EnsureDeletedAsync();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(1));
+        await dbContext.Database.EnsureDeletedAsync(deadline.Token);
     }
 
     private static TestSubscribers NewSubscribers()

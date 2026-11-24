@@ -109,9 +109,11 @@ public sealed class WebhookMessageService : IDisposable
                 $"A page has 1 to {WebhookLimits.MaxPageSize} messages.");
 
         await using var session = await WebhookSession.Begin(_dbContext, _hostDatabase, isWrite: false, cancellationToken);
-        var beforeDbId = beforeMessageId == null
-            ? (long?)null
-            : (await GetMessage(subscriberId, WebhookIds.ParseMessageId(beforeMessageId), beforeMessageId, cancellationToken)).MessageId;
+        var before = beforeMessageId == null
+            ? null
+            : await GetMessage(subscriberId, WebhookIds.ParseMessageId(beforeMessageId), beforeMessageId, cancellationToken);
+
+        var beforeDbId = before?.MessageId;
 
         if (!IsKey(subscriberId) || (subject != null && !IsKey(subject)))
             return [];
@@ -262,11 +264,11 @@ public sealed class WebhookMessageService : IDisposable
 
     private static void Validate(WebhookMessageCreateRequest request)
     {
-        ThrowIfNotKey(request.SubscriberId, WebhookLimits.MaxSubscriberIdLength, "A subscriber's id");
-        ThrowIfNotText(request.EventType, WebhookLimits.MaxEventTypeLength, "An event type");
-        ThrowIfNotText(request.Payload, WebhookLimits.MaxPayloadLength, "A payload");
+        ThrowIfNotKey(request.SubscriberId, WebhookLimits.MaxSubscriberIdLength, "A subscriber's id", nameof(request));
+        ThrowIfNotText(request.EventType, WebhookLimits.MaxEventTypeLength, "An event type", nameof(request));
+        ThrowIfNotText(request.Payload, WebhookLimits.MaxPayloadLength, "A payload", nameof(request));
         if (request.Subject != null)
-            ThrowIfNotKey(request.Subject, WebhookLimits.MaxSubjectLength, "A subject");
+            ThrowIfNotKey(request.Subject, WebhookLimits.MaxSubjectLength, "A subject", nameof(request));
 
         ArgumentNullException.ThrowIfNull(request.Url, nameof(request));
         if (!request.Url.IsAbsoluteUri || (request.Url.Scheme != Uri.UriSchemeHttps && request.Url.Scheme != Uri.UriSchemeHttp))
@@ -285,20 +287,20 @@ public sealed class WebhookMessageService : IDisposable
             throw new ArgumentException("A message's lifetime is a millisecond or more, or null.", nameof(request));
     }
 
-    private static void ThrowIfNotKey([NotNull] string? value, int maxLength, string name)
+    private static void ThrowIfNotKey([NotNull] string? value, int maxLength, string name, string paramName)
     {
-        ThrowIfNotText(value, maxLength, name);
+        ThrowIfNotText(value, maxLength, name, paramName);
         if (!IsKey(value))
-            throw new ArgumentException($"{name} does not end in white space.", "request");
+            throw new ArgumentException($"{name} does not end in white space.", paramName);
     }
 
-    private static void ThrowIfNotText([NotNull] string? value, int maxLength, string name)
+    private static void ThrowIfNotText([NotNull] string? value, int maxLength, string name, string paramName)
     {
-        if (value == null || value.Length == 0 || value.Length > maxLength)
-            throw new ArgumentException($"{name} has 1 to {maxLength} characters.", "request");
+        if (string.IsNullOrEmpty(value) || value.Length > maxLength)
+            throw new ArgumentException($"{name} has 1 to {maxLength} characters.", paramName);
 
         // PostgreSQL refuses it in a text, in the middle of the write, and SQL Server keeps it
         if (value.Contains('\0'))
-            throw new ArgumentException($"{name} has no NUL character.", "request");
+            throw new ArgumentException($"{name} has no NUL character.", paramName);
     }
 }
