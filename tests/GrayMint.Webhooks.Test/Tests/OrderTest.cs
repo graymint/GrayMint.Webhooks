@@ -6,14 +6,12 @@ namespace GrayMint.Webhooks.Test.Tests;
 
 // A subscriber's messages of one subject go in the order they were queued.
 [TestClass]
-public class OrderTest(TestContext testContext)
+public class OrderTest : TestBase
 {
-    private CancellationToken CancellationToken => testContext.CancellationToken;
-
     private Task<TestWebhookHost> CreateHost(TestDatabaseProvider provider, bool onHostConnection,
         Action<WebhookDeliveryOptions>? configureDelivery = null)
     {
-        return TestWebhookHost.Create(provider, configureDelivery, onHostConnection, cancellationToken: CancellationToken);
+        return CreateTestWebhookHost(provider, configureDelivery, onHostConnection);
     }
 
     [TestMethod]
@@ -22,22 +20,22 @@ public class OrderTest(TestContext testContext)
         TestDatabaseProvider provider, bool onHostConnection)
     {
         await using var host = await CreateHost(provider, onHostConnection);
-        await using var receiver = await TestReceiver.Start(CancellationToken);
+        await using var receiver = await StartTestReceiver();
         receiver.SetStatusCode("/first", 500);
-        await host.Queue(receiver.Url("/first"), subject: "order-1", cancellationToken: CancellationToken);
-        var second = await host.Queue(receiver.Url("/second"), subject: "order-1", cancellationToken: CancellationToken);
-        await host.Queue(receiver.Url("/third"), subject: "order-1", cancellationToken: CancellationToken);
+        await host.Queue(receiver.Url("/first"), subject: "order-1");
+        var second = await host.Queue(receiver.Url("/second"), subject: "order-1");
+        await host.Queue(receiver.Url("/third"), subject: "order-1");
 
-        await host.Deliver(CancellationToken);
+        await host.Deliver();
 
         Assert.AreSequenceEqual(["/first"], receiver.Requests.Select(x => x.Path).ToArray());
-        Assert.AreEqual(0, (await host.Get(second.MessageId, cancellationToken: CancellationToken)).AttemptCount, "it is due, and waits");
+        Assert.AreEqual(0, (await host.Get(second.MessageId)).AttemptCount, "it is due, and waits");
 
         // the first one's retry is taken: the others follow in the same run, each after the one before, though a
         // first attempt goes before a retry where no subject orders them
         host.Time.Advance(TimeSpan.FromSeconds(5));
         receiver.SetStatusCode("/first", 200);
-        var result = await host.Deliver(CancellationToken);
+        var result = await host.Deliver();
 
         Assert.AreEqual(3, result.SucceededCount);
         Assert.AreSequenceEqual(["/first", "/first", "/second", "/third"], receiver.Requests.Select(x => x.Path).ToArray());
@@ -49,16 +47,16 @@ public class OrderTest(TestContext testContext)
         bool onHostConnection)
     {
         await using var host = await CreateHost(provider, onHostConnection);
-        await using var receiver = await TestReceiver.Start(CancellationToken);
+        await using var receiver = await StartTestReceiver();
         host.Subscribers.Set("shop-2");
         receiver.SetStatusCode("/failing", 500);
-        await host.Queue(receiver.Url("/failing"), subject: "order-1", cancellationToken: CancellationToken);
-        await host.Queue(receiver.Url("/failing"), cancellationToken: CancellationToken);
-        await host.Queue(receiver.Url("/other-subject"), subject: "order-2", cancellationToken: CancellationToken);
-        await host.Queue(receiver.Url("/no-subject"), cancellationToken: CancellationToken);
-        await host.Queue(receiver.Url("/other-subscriber"), subject: "order-1", subscriberId: "shop-2", cancellationToken: CancellationToken);
+        await host.Queue(receiver.Url("/failing"), subject: "order-1");
+        await host.Queue(receiver.Url("/failing"));
+        await host.Queue(receiver.Url("/other-subject"), subject: "order-2");
+        await host.Queue(receiver.Url("/no-subject"));
+        await host.Queue(receiver.Url("/other-subscriber"), subject: "order-1", subscriberId: "shop-2");
 
-        var result = await host.Deliver(CancellationToken);
+        var result = await host.Deliver();
 
         Assert.AreEqual(3, result.SucceededCount);
         Assert.AreEqual(2, result.FailedCount);
@@ -73,15 +71,15 @@ public class OrderTest(TestContext testContext)
         bool onHostConnection)
     {
         await using var host = await CreateHost(provider, onHostConnection, options => options.RetryDelays = []);
-        await using var receiver = await TestReceiver.Start(CancellationToken);
+        await using var receiver = await StartTestReceiver();
         receiver.SetStatusCode("/first", 500);
-        var first = await host.Queue(receiver.Url("/first"), subject: "order-1", cancellationToken: CancellationToken);
-        var second = await host.Queue(receiver.Url("/second"), subject: "order-1", cancellationToken: CancellationToken);
+        var first = await host.Queue(receiver.Url("/first"), subject: "order-1");
+        var second = await host.Queue(receiver.Url("/second"), subject: "order-1");
 
-        await host.Deliver(CancellationToken);
+        await host.Deliver();
 
-        Assert.AreEqual(WebhookMessageStatus.Failed, (await host.Get(first.MessageId, cancellationToken: CancellationToken)).Status);
-        Assert.AreEqual(WebhookMessageStatus.Succeeded, (await host.Get(second.MessageId, cancellationToken: CancellationToken)).Status);
+        Assert.AreEqual(WebhookMessageStatus.Failed, (await host.Get(first.MessageId)).Status);
+        Assert.AreEqual(WebhookMessageStatus.Succeeded, (await host.Get(second.MessageId)).Status);
         Assert.AreSequenceEqual(["/first", "/second"], receiver.Requests.Select(x => x.Path).ToArray());
     }
 }

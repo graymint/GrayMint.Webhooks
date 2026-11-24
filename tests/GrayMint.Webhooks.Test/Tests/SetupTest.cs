@@ -9,15 +9,13 @@ using Microsoft.Extensions.Hosting;
 namespace GrayMint.Webhooks.Test.Tests;
 
 [TestClass]
-public class SetupTest(TestContext testContext)
+public class SetupTest : TestBase
 {
-    private CancellationToken CancellationToken => testContext.CancellationToken;
-
     // a host's start, which checks the tables
-    private static async Task Start(TestWebhookHost host, CancellationToken cancellationToken)
+    private async Task Start(TestWebhookHost host)
     {
         foreach (var hostedService in host.Services.GetServices<IHostedService>().OfType<WebhooksStartup>())
-            await hostedService.StartAsync(cancellationToken);
+            await hostedService.StartAsync(TestCt);
     }
 
     [TestMethod]
@@ -25,14 +23,14 @@ public class SetupTest(TestContext testContext)
     public async Task Setup_makes_the_database_its_tables_and_their_version_any_number_of_times(
         TestDatabaseProvider provider)
     {
-        await using var host = TestWebhookHost.CreateEmpty(provider);
+        await using var host = CreateEmptyTestWebhookHost(provider);
 
-        await host.Services.UseGrayMintWebhooks(CancellationToken);
-        await host.Services.UseGrayMintWebhooks(CancellationToken);
-        await Start(host, CancellationToken);
+        await host.Services.UseGrayMintWebhooks(TestCt);
+        await host.Services.UseGrayMintWebhooks(TestCt);
+        await Start(host);
 
         await using var dbContext = host.CreateDbContext();
-        var metadata = await dbContext.Metadata.AsNoTracking().SingleAsync(CancellationToken);
+        var metadata = await dbContext.Metadata.AsNoTracking().SingleAsync();
         Assert.AreEqual(WebhooksSchema.Version, metadata.SchemaVersion);
     }
 
@@ -40,29 +38,29 @@ public class SetupTest(TestContext testContext)
     [EveryDatabase]
     public async Task Setup_puts_the_tables_beside_the_hosts_own_on_its_connection(TestDatabaseProvider provider)
     {
-        await using var host = TestWebhookHost.CreateEmpty(provider, onHostConnection: true);
-        await host.CreateHostDatabase(CancellationToken);
+        await using var host = CreateEmptyTestWebhookHost(provider, onHostConnection: true);
+        await host.CreateHostDatabase();
         await using var scope = host.Services.CreateAsyncScope();
         var shopDbContext = scope.ServiceProvider.GetRequiredService<TestShopDbContext>();
         shopDbContext.Orders.Add(new TestOrder { State = "new" });
-        await shopDbContext.SaveChangesAsync(CancellationToken);
+        await shopDbContext.SaveChangesAsync();
 
-        await host.Services.UseGrayMintWebhooks(CancellationToken);
-        await host.Services.UseGrayMintWebhooks(CancellationToken);
-        await Start(host, CancellationToken);
+        await host.Services.UseGrayMintWebhooks(TestCt);
+        await host.Services.UseGrayMintWebhooks(TestCt);
+        await Start(host);
 
-        Assert.AreEqual(1, await shopDbContext.Orders.CountAsync(CancellationToken), "the host's table is left as it was");
+        Assert.AreEqual(1, await shopDbContext.Orders.CountAsync(), "the host's table is left as it was");
     }
 
     [TestMethod]
     [EveryDatabase]
     public async Task Start_refuses_a_database_without_the_tables(TestDatabaseProvider provider)
     {
-        await using var host = TestWebhookHost.CreateEmpty(provider);
+        await using var host = CreateEmptyTestWebhookHost(provider);
         await using var dbContext = host.CreateDbContext();
-        await dbContext.GetService<IRelationalDatabaseCreator>().CreateAsync(CancellationToken);
+        await dbContext.GetService<IRelationalDatabaseCreator>().CreateAsync();
 
-        var exception = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => Start(host, CancellationToken));
+        var exception = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => Start(host));
 
         Assert.Contains("UseGrayMintWebhooks", exception.Message);
     }
@@ -72,21 +70,20 @@ public class SetupTest(TestContext testContext)
     public async Task Setup_refuses_a_database_with_only_some_of_the_tables_and_changes_nothing(
         TestDatabaseProvider provider)
     {
-        await using var host = await TestWebhookHost.Create(provider, cancellationToken: CancellationToken);
+        await using var host = await CreateTestWebhookHost(provider);
         await using var dbContext = host.CreateDbContext();
-        await dbContext.Database.ExecuteSqlRawAsync($"DROP TABLE {WebhooksSchema.Name}.\"{WebhooksSchema.AttemptsTable}\"",
-            CancellationToken);
+        await dbContext.Database.ExecuteSqlRawAsync($"DROP TABLE {WebhooksSchema.Name}.\"{WebhooksSchema.AttemptsTable}\"");
 
         var exception = await Assert.ThrowsExactlyAsync<InvalidOperationException>(
-            () => host.Services.UseGrayMintWebhooks(CancellationToken));
+            () => host.Services.UseGrayMintWebhooks(TestCt));
 
         Assert.Contains("Only some of the webhooks' tables", exception.Message);
         await using var check = host.CreateDbContext();
-        Assert.AreEqual(0, await check.Messages.CountAsync(CancellationToken), "the messages' table is still there");
+        Assert.AreEqual(0, await check.Messages.CountAsync(), "the messages' table is still there");
         var tableCount = await check.Database
             .SqlQueryRaw<int>("SELECT CAST(COUNT(*) AS int) AS \"Value\" FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = '" +
                               WebhooksSchema.Name + "'")
-            .SingleAsync(CancellationToken);
+            .SingleAsync();
 
         Assert.AreEqual(2, tableCount, "the dropped table was not made again");
     }
@@ -110,12 +107,12 @@ public class SetupTest(TestContext testContext)
     [EveryDatabase]
     public async Task Start_refuses_tables_of_another_version(TestDatabaseProvider provider)
     {
-        await using var host = await TestWebhookHost.Create(provider, cancellationToken: CancellationToken);
+        await using var host = await CreateTestWebhookHost(provider);
         await using var dbContext = host.CreateDbContext();
         await dbContext.Metadata.ExecuteUpdateAsync(
-            setters => setters.SetProperty(x => x.SchemaVersion, WebhooksSchema.Version + 1), CancellationToken);
+            setters => setters.SetProperty(x => x.SchemaVersion, WebhooksSchema.Version + 1));
 
-        var exception = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => Start(host, CancellationToken));
+        var exception = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => Start(host));
 
         Assert.Contains($"are of version {WebhooksSchema.Version + 1}", exception.Message);
     }
@@ -124,7 +121,7 @@ public class SetupTest(TestContext testContext)
     [EveryDatabase]
     public async Task Setup_refuses_a_context_that_retries_on_failure(TestDatabaseProvider provider)
     {
-        await using var host = TestWebhookHost.CreateEmpty(provider);
+        await using var host = CreateEmptyTestWebhookHost(provider);
         var services = new ServiceCollection();
         services.AddGrayMintWebhooks();
         var connectionString = host.ConnectionString;
@@ -138,7 +135,7 @@ public class SetupTest(TestContext testContext)
         await using var serviceProvider = services.BuildServiceProvider();
 
         var exception = await Assert.ThrowsExactlyAsync<InvalidOperationException>(
-            () => serviceProvider.UseGrayMintWebhooks(CancellationToken));
+            () => serviceProvider.UseGrayMintWebhooks(TestCt));
 
         Assert.Contains("EnableRetryOnFailure", exception.Message);
     }

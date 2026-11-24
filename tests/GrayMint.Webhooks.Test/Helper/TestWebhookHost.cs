@@ -28,6 +28,9 @@ public sealed class TestWebhookHost : IAsyncDisposable
 
     public TestDatabaseProvider Provider { get; }
     public string DatabaseName { get; }
+
+    // the test's token, which every call of this host's takes
+    public CancellationToken CancellationToken { get; }
     public TestTimeProvider Time { get; }
     public TestSubscribers Subscribers { get; }
 
@@ -41,9 +44,10 @@ public sealed class TestWebhookHost : IAsyncDisposable
         : $"{SqlServerServer};Database={DatabaseName}";
 
     private TestWebhookHost(TestDatabaseProvider provider, TestWebhookHost? beside, bool onHostConnection, bool delivers,
-        Action<WebhookDeliveryOptions>? configureDelivery)
+        Action<WebhookDeliveryOptions>? configureDelivery, CancellationToken cancellationToken)
     {
         Provider = provider;
+        CancellationToken = cancellationToken;
         DatabaseName = beside?.DatabaseName ?? $"test_{Guid.CreateVersion7():N}";
         Time = beside?.Time ?? new TestTimeProvider();
         Subscribers = beside?.Subscribers ?? NewSubscribers();
@@ -60,10 +64,10 @@ public sealed class TestWebhookHost : IAsyncDisposable
         Action<WebhookDeliveryOptions>? configureDelivery = null, bool onHostConnection = false, bool delivers = true,
         CancellationToken cancellationToken = default)
     {
-        var host = new TestWebhookHost(provider, null, onHostConnection, delivers, configureDelivery);
+        var host = new TestWebhookHost(provider, null, onHostConnection, delivers, configureDelivery, cancellationToken);
         try {
             if (onHostConnection)
-                await host.CreateHostDatabase(cancellationToken);
+                await host.CreateHostDatabase();
 
             await host.Services.UseGrayMintWebhooks(cancellationToken);
             return host;
@@ -77,16 +81,17 @@ public sealed class TestWebhookHost : IAsyncDisposable
 
     // only a name: a setup of the test's choice makes the database
     public static TestWebhookHost CreateEmpty(TestDatabaseProvider provider, bool onHostConnection = false,
-        bool delivers = true)
+        bool delivers = true, CancellationToken cancellationToken = default)
     {
-        return new TestWebhookHost(provider, null, onHostConnection, delivers, null);
+        return new TestWebhookHost(provider, null, onHostConnection, delivers, null, cancellationToken);
     }
 
     // a second host of the same app: on the first one's database, with its clock and its subscribers
     public static TestWebhookHost CreateBeside(TestWebhookHost first, bool delivers = true,
         Action<WebhookDeliveryOptions>? configureDelivery = null)
     {
-        return new TestWebhookHost(first.Provider, first, first._onHostConnection, delivers, configureDelivery);
+        return new TestWebhookHost(first.Provider, first, first._onHostConnection, delivers, configureDelivery,
+            first.CancellationToken);
     }
 
     // what a host registers: the module on this database, with the test's subscribers and clock
@@ -133,14 +138,14 @@ public sealed class TestWebhookHost : IAsyncDisposable
     }
 
     // the host's own database and table, which are there before the module's setup
-    public async Task CreateHostDatabase(CancellationToken cancellationToken)
+    public async Task CreateHostDatabase()
     {
         await using var scope = Services.CreateAsyncScope();
-        await scope.ServiceProvider.GetRequiredService<TestShopDbContext>().Database.EnsureCreatedAsync(cancellationToken);
+        await scope.ServiceProvider.GetRequiredService<TestShopDbContext>().Database.EnsureCreatedAsync(CancellationToken);
     }
 
     public async Task<WebhookMessage> Queue(Uri url, string? subject = null, TimeSpan? lifetime = null,
-        string subscriberId = SubscriberId, CancellationToken cancellationToken = default)
+        string subscriberId = SubscriberId)
     {
         await using var scope = Services.CreateAsyncScope();
         return await scope.ServiceProvider.GetRequiredService<WebhookMessageService>().Create(
@@ -151,26 +156,30 @@ public sealed class TestWebhookHost : IAsyncDisposable
                 Payload = Payload,
                 Subject = subject,
                 Lifetime = lifetime
-            }, cancellationToken);
+            }, CancellationToken);
     }
 
-    public async Task<WebhookMessage> Get(string messageId, string subscriberId = SubscriberId,
-        CancellationToken cancellationToken = default)
+    public async Task<WebhookMessage> Get(string messageId, string subscriberId = SubscriberId)
     {
         await using var scope = Services.CreateAsyncScope();
         return await scope.ServiceProvider.GetRequiredService<WebhookMessageService>()
-            .Get(subscriberId, messageId, cancellationToken);
+            .Get(subscriberId, messageId, CancellationToken);
     }
 
-    public async Task<IReadOnlyList<WebhookAttempt>> GetAttempts(string messageId, string subscriberId = SubscriberId,
-        CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<WebhookAttempt>> GetAttempts(string messageId, string subscriberId = SubscriberId)
     {
         await using var scope = Services.CreateAsyncScope();
         return await scope.ServiceProvider.GetRequiredService<WebhookMessageService>()
-            .GetAttempts(subscriberId, messageId, cancellationToken);
+            .GetAttempts(subscriberId, messageId, CancellationToken);
     }
 
     // a run of the delivery, as its job runs it
+    public Task<WebhookDeliveryResult> Deliver()
+    {
+        return Deliver(CancellationToken);
+    }
+
+    // a run that stops with the given token, as one of a host that stops while it runs
     public Task<WebhookDeliveryResult> Deliver(CancellationToken cancellationToken)
     {
         return Services.GetRequiredService<WebhookDeliveryService>().DeliverDue(cancellationToken);

@@ -8,15 +8,13 @@ using Microsoft.Extensions.Hosting;
 namespace GrayMint.Webhooks.Test.Tests;
 
 [TestClass]
-public class RegistrationTest(TestContext testContext)
+public class RegistrationTest : TestBase
 {
-    private CancellationToken CancellationToken => testContext.CancellationToken;
-
     [TestMethod]
     [EveryDatabase]
     public async Task Host_that_delivers_does_not_start_without_its_subscribers(TestDatabaseProvider provider)
     {
-        await using var host = await TestWebhookHost.Create(provider, cancellationToken: CancellationToken);
+        await using var host = await CreateTestWebhookHost(provider);
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddGrayMintWebhooks();
@@ -27,7 +25,7 @@ public class RegistrationTest(TestContext testContext)
         await using var serviceProvider = services.BuildServiceProvider();
         var startup = serviceProvider.GetServices<IHostedService>().OfType<WebhooksStartup>().Single();
 
-        var exception = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => startup.StartAsync(CancellationToken));
+        var exception = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => startup.StartAsync(TestCt));
 
         Assert.AreEqual("A host that delivers webhooks registers its IWebhookSubscribers, and this one has none.", exception.Message);
     }
@@ -42,7 +40,7 @@ public class RegistrationTest(TestContext testContext)
         await using var serviceProvider = services.BuildServiceProvider();
         var startup = serviceProvider.GetServices<IHostedService>().OfType<WebhooksStartup>().Single();
 
-        var exception = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => startup.StartAsync(CancellationToken));
+        var exception = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => startup.StartAsync(TestCt));
 
         Assert.AreEqual("The webhooks have no database. AddGrayMintWebhooksDb names it.", exception.Message);
     }
@@ -52,7 +50,7 @@ public class RegistrationTest(TestContext testContext)
     public async Task Delivery_registers_by_itself_what_every_host_of_the_module_has_and_nothing_twice(
         TestDatabaseProvider provider)
     {
-        await using var host = await TestWebhookHost.Create(provider, cancellationToken: CancellationToken);
+        await using var host = await CreateTestWebhookHost(provider);
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton<IWebhookSubscribers>(host.Subscribers);
@@ -68,7 +66,7 @@ public class RegistrationTest(TestContext testContext)
         Assert.AreSequenceEqual([typeof(WebhooksStartup), typeof(WebhookDeliveryJob)],
             hostedServices.Select(x => x.GetType()).ToArray());
 
-        await hostedServices[0].StartAsync(CancellationToken);
+        await hostedServices[0].StartAsync(TestCt);
         await using var scope = serviceProvider.CreateAsyncScope();
         Assert.HasCount(1, scope.ServiceProvider.GetServices<WebhookMessageService>());
     }
@@ -77,7 +75,7 @@ public class RegistrationTest(TestContext testContext)
     [EveryDatabase]
     public async Task Host_that_only_queues_starts_without_subscribers_and_sends_nothing(TestDatabaseProvider provider)
     {
-        await using var host = await TestWebhookHost.Create(provider, cancellationToken: CancellationToken);
+        await using var host = await CreateTestWebhookHost(provider);
         var services = new ServiceCollection();
         services.AddGrayMintWebhooks();
         // the provider that calls it is disposed before host
@@ -86,7 +84,7 @@ public class RegistrationTest(TestContext testContext)
         await using var serviceProvider = services.BuildServiceProvider();
 
         foreach (var hostedService in serviceProvider.GetServices<IHostedService>())
-            await hostedService.StartAsync(CancellationToken);
+            await hostedService.StartAsync(TestCt);
 
         Assert.IsNull(serviceProvider.GetService<WebhookDeliveryService>());
         await using var scope = serviceProvider.CreateAsyncScope();
@@ -94,7 +92,7 @@ public class RegistrationTest(TestContext testContext)
             new WebhookMessageCreateRequest {
                 SubscriberId = TestWebhookHost.SubscriberId, Url = new Uri("https://shop.example.com/webhooks"),
                 EventType = "order.paid", Payload = TestWebhookHost.Payload
-            }, CancellationToken);
+            }, TestCt);
 
         Assert.AreEqual(WebhookMessageStatus.Pending, message.Status);
     }

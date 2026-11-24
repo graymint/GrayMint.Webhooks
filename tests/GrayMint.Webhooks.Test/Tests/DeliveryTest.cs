@@ -13,14 +13,12 @@ using Microsoft.Extensions.Logging;
 namespace GrayMint.Webhooks.Test.Tests;
 
 [TestClass]
-public class DeliveryTest(TestContext testContext)
+public class DeliveryTest : TestBase
 {
-    private CancellationToken CancellationToken => testContext.CancellationToken;
-
     private Task<TestWebhookHost> CreateHost(TestDatabaseProvider provider, bool onHostConnection,
         Action<WebhookDeliveryOptions>? configureDelivery = null)
     {
-        return TestWebhookHost.Create(provider, configureDelivery, onHostConnection, cancellationToken: CancellationToken);
+        return CreateTestWebhookHost(provider, configureDelivery, onHostConnection);
     }
 
     private static void AssertTime(DateTime expected, DateTime? actual)
@@ -55,12 +53,12 @@ public class DeliveryTest(TestContext testContext)
         bool onHostConnection)
     {
         await using var host = await CreateHost(provider, onHostConnection, options => options.UserAgent = "Shop-Webhooks/1.0");
-        await using var receiver = await TestReceiver.Start(CancellationToken);
-        var message = await host.Queue(receiver.Url("/webhooks?shop=1"), cancellationToken: CancellationToken);
+        await using var receiver = await StartTestReceiver();
+        var message = await host.Queue(receiver.Url("/webhooks?shop=1"));
         host.Time.Advance(TimeSpan.FromSeconds(3));
         var now = host.Time.GetUtcNow();
 
-        var result = await host.Deliver(CancellationToken);
+        var result = await host.Deliver();
 
         Assert.AreEqual(1, result.SucceededCount);
         Assert.AreEqual(0, result.FailedCount);
@@ -74,7 +72,7 @@ public class DeliveryTest(TestContext testContext)
         Assert.AreEqual(now.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture), request.Headers["webhook-timestamp"]);
         Assert.AreEqual(Sign(request, "MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"), request.Headers["webhook-signature"]);
 
-        var delivered = await host.Get(message.MessageId, cancellationToken: CancellationToken);
+        var delivered = await host.Get(message.MessageId);
         Assert.AreEqual(WebhookMessageStatus.Succeeded, delivered.Status);
         Assert.AreEqual(1, delivered.AttemptCount);
         Assert.AreEqual(200, delivered.LastStatusCode);
@@ -83,13 +81,13 @@ public class DeliveryTest(TestContext testContext)
         AssertTime(now.UtcDateTime, delivered.CompletedTime);
         AssertTime(now.UtcDateTime, delivered.LastAttemptTime);
 
-        var attempt = (await host.GetAttempts(message.MessageId, cancellationToken: CancellationToken)).Single();
+        var attempt = (await host.GetAttempts(message.MessageId)).Single();
         Assert.IsTrue(attempt.IsSuccess);
         Assert.AreEqual(200, attempt.StatusCode);
         Assert.IsNull(attempt.Error);
         AssertTime(now.UtcDateTime, attempt.AttemptTime);
 
-        var again = await host.Deliver(CancellationToken);
+        var again = await host.Deliver();
         Assert.AreEqual(0, again.SucceededCount + again.FailedCount);
         Assert.HasCount(1, receiver.Requests, "a delivered message goes once");
     }
@@ -99,16 +97,16 @@ public class DeliveryTest(TestContext testContext)
     public async Task Message_is_signed_with_each_secret_of_its_subscriber(TestDatabaseProvider provider, bool onHostConnection)
     {
         await using var host = await CreateHost(provider, onHostConnection);
-        await using var receiver = await TestReceiver.Start(CancellationToken);
+        await using var receiver = await StartTestReceiver();
 
         // the current one as the specification writes a secret, and an old one without whsec_ before it
         host.Subscribers.Set(TestWebhookHost.SubscriberId, new WebhookSubscriber {
             SigningSecrets = ["whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw", "b2xkLXNlY3JldC1vZi10aGUtc2hvcA=="]
         });
 
-        await host.Queue(receiver.Url("/webhooks"), cancellationToken: CancellationToken);
+        await host.Queue(receiver.Url("/webhooks"));
 
-        await host.Deliver(CancellationToken);
+        await host.Deliver();
 
         var request = receiver.Requests.Single();
         Assert.AreEqual(
@@ -122,14 +120,14 @@ public class DeliveryTest(TestContext testContext)
         TestDatabaseProvider provider, bool onHostConnection)
     {
         await using var host = await CreateHost(provider, onHostConnection);
-        await using var receiver = await TestReceiver.Start(CancellationToken);
+        await using var receiver = await StartTestReceiver();
         host.Subscribers.Set(TestWebhookHost.SubscriberId, new WebhookSubscriber {
             SigningSecrets = [TestSubscribers.Secret],
             Headers = new Dictionary<string, string> { ["Authorization"] = "Bearer shop-token", ["X-Shop"] = "1" }
         });
 
-        await host.Queue(receiver.Url("/webhooks"), cancellationToken: CancellationToken);
-        await host.Deliver(CancellationToken);
+        await host.Queue(receiver.Url("/webhooks"));
+        await host.Deliver();
         var request = receiver.Requests.Single();
         Assert.AreEqual("Bearer shop-token", request.Headers["Authorization"]);
         Assert.AreEqual("1", request.Headers["X-Shop"]);
@@ -140,11 +138,11 @@ public class DeliveryTest(TestContext testContext)
                 SigningSecrets = [TestSubscribers.Secret], Headers = new Dictionary<string, string> { [name] = "forged" }
             });
 
-            var refused = await host.Queue(receiver.Url("/webhooks"), cancellationToken: CancellationToken);
-            await host.Deliver(CancellationToken);
+            var refused = await host.Queue(receiver.Url("/webhooks"));
+            await host.Deliver();
 
             Assert.HasCount(1, receiver.Requests, $"the forged {name} never left");
-            var attempt = (await host.GetAttempts(refused.MessageId, cancellationToken: CancellationToken)).Single();
+            var attempt = (await host.GetAttempts(refused.MessageId)).Single();
             Assert.IsFalse(attempt.IsSuccess);
             Assert.AreEqual($"A subscriber's header can't be {name}, which is the sender's own.", attempt.Error);
         }
@@ -156,16 +154,16 @@ public class DeliveryTest(TestContext testContext)
         TestDatabaseProvider provider, bool onHostConnection)
     {
         await using var host = await CreateHost(provider, onHostConnection);
-        await using var receiver = await TestReceiver.Start(CancellationToken);
+        await using var receiver = await StartTestReceiver();
         receiver.StatusCode = 500;
-        var message = await host.Queue(receiver.Url("/webhooks"), cancellationToken: CancellationToken);
+        var message = await host.Queue(receiver.Url("/webhooks"));
         var now = host.Time.GetUtcNow().UtcDateTime;
 
-        var result = await host.Deliver(CancellationToken);
+        var result = await host.Deliver();
 
         Assert.AreEqual(0, result.SucceededCount);
         Assert.AreEqual(1, result.FailedCount);
-        var failed = await host.Get(message.MessageId, cancellationToken: CancellationToken);
+        var failed = await host.Get(message.MessageId);
         Assert.AreEqual(WebhookMessageStatus.Pending, failed.Status);
         Assert.AreEqual(1, failed.AttemptCount);
         Assert.AreEqual(500, failed.LastStatusCode);
@@ -175,20 +173,20 @@ public class DeliveryTest(TestContext testContext)
 
         // not before its wait is over
         host.Time.Advance(TimeSpan.FromSeconds(4));
-        await host.Deliver(CancellationToken);
+        await host.Deliver();
         Assert.HasCount(1, receiver.Requests);
 
         host.Time.Advance(TimeSpan.FromSeconds(1));
         receiver.StatusCode = 200;
-        await host.Deliver(CancellationToken);
+        await host.Deliver();
 
         Assert.HasCount(2, receiver.Requests);
         Assert.AreEqual(receiver.Requests[0].Headers["webhook-id"], receiver.Requests[1].Headers["webhook-id"], "a retry has the message's id");
-        var delivered = await host.Get(message.MessageId, cancellationToken: CancellationToken);
+        var delivered = await host.Get(message.MessageId);
         Assert.AreEqual(WebhookMessageStatus.Succeeded, delivered.Status);
         Assert.AreEqual(2, delivered.AttemptCount);
         Assert.IsNull(delivered.LastError);
-        var attempts = await host.GetAttempts(message.MessageId, cancellationToken: CancellationToken);
+        var attempts = await host.GetAttempts(message.MessageId);
         Assert.AreSequenceEqual([false, true], attempts.Select(x => x.IsSuccess).ToArray());
         Assert.AreSequenceEqual([500, 200], attempts.Select(x => x.StatusCode).ToArray());
     }
@@ -198,16 +196,16 @@ public class DeliveryTest(TestContext testContext)
     public async Task Message_is_given_up_after_its_last_attempt(TestDatabaseProvider provider, bool onHostConnection)
     {
         await using var host = await CreateHost(provider, onHostConnection, options => options.RetryDelays = [TimeSpan.FromSeconds(1)]);
-        await using var receiver = await TestReceiver.Start(CancellationToken);
+        await using var receiver = await StartTestReceiver();
         receiver.StatusCode = 503;
-        var message = await host.Queue(receiver.Url("/webhooks"), cancellationToken: CancellationToken);
+        var message = await host.Queue(receiver.Url("/webhooks"));
 
-        await host.Deliver(CancellationToken);
+        await host.Deliver();
         host.Time.Advance(TimeSpan.FromSeconds(1));
         var now = host.Time.GetUtcNow().UtcDateTime;
-        await host.Deliver(CancellationToken);
+        await host.Deliver();
 
-        var givenUp = await host.Get(message.MessageId, cancellationToken: CancellationToken);
+        var givenUp = await host.Get(message.MessageId);
         Assert.AreEqual(WebhookMessageStatus.Failed, givenUp.Status);
         Assert.AreEqual(2, givenUp.AttemptCount);
         Assert.AreEqual("The receiver answered 503 (ServiceUnavailable).", givenUp.LastError);
@@ -215,7 +213,7 @@ public class DeliveryTest(TestContext testContext)
         AssertTime(now, givenUp.CompletedTime);
 
         host.Time.Advance(TimeSpan.FromHours(1));
-        await host.Deliver(CancellationToken);
+        await host.Deliver();
         Assert.HasCount(2, receiver.Requests, "a message that is given up goes no more");
     }
 
@@ -224,18 +222,18 @@ public class DeliveryTest(TestContext testContext)
     public async Task Receiver_that_answers_gone_gets_the_message_no_more(TestDatabaseProvider provider, bool onHostConnection)
     {
         await using var host = await CreateHost(provider, onHostConnection);
-        await using var receiver = await TestReceiver.Start(CancellationToken);
+        await using var receiver = await StartTestReceiver();
         receiver.StatusCode = 410;
-        var message = await host.Queue(receiver.Url("/webhooks"), cancellationToken: CancellationToken);
+        var message = await host.Queue(receiver.Url("/webhooks"));
 
-        var result = await host.Deliver(CancellationToken);
+        var result = await host.Deliver();
 
         Assert.AreEqual(1, result.FailedCount);
-        var givenUp = await host.Get(message.MessageId, cancellationToken: CancellationToken);
+        var givenUp = await host.Get(message.MessageId);
         Assert.AreEqual(WebhookMessageStatus.Failed, givenUp.Status);
         Assert.AreEqual(1, givenUp.AttemptCount);
         Assert.AreEqual("The receiver answered 410 (Gone).", givenUp.LastError);
-        Assert.AreEqual(410, (await host.GetAttempts(message.MessageId, cancellationToken: CancellationToken)).Single().StatusCode);
+        Assert.AreEqual(410, (await host.GetAttempts(message.MessageId)).Single().StatusCode);
     }
 
     [TestMethod]
@@ -243,15 +241,15 @@ public class DeliveryTest(TestContext testContext)
     public async Task Redirect_is_an_answer_and_is_never_followed(TestDatabaseProvider provider, bool onHostConnection)
     {
         await using var host = await CreateHost(provider, onHostConnection);
-        await using var receiver = await TestReceiver.Start(CancellationToken);
+        await using var receiver = await StartTestReceiver();
         receiver.StatusCode = 302;
         receiver.RedirectLocation = receiver.Url("/inside").AbsoluteUri;
-        var message = await host.Queue(receiver.Url("/webhooks"), cancellationToken: CancellationToken);
+        var message = await host.Queue(receiver.Url("/webhooks"));
 
-        await host.Deliver(CancellationToken);
+        await host.Deliver();
 
         Assert.AreSequenceEqual(["/webhooks"], receiver.Requests.Select(x => x.Path).ToArray());
-        var attempt = (await host.GetAttempts(message.MessageId, cancellationToken: CancellationToken)).Single();
+        var attempt = (await host.GetAttempts(message.MessageId)).Single();
         Assert.IsFalse(attempt.IsSuccess);
         Assert.AreEqual(302, attempt.StatusCode);
     }
@@ -264,17 +262,17 @@ public class DeliveryTest(TestContext testContext)
         await using var host = await CreateHost(provider, onHostConnection,
             options => options.AttemptTimeout = TimeSpan.FromMilliseconds(300));
 
-        await using var receiver = await TestReceiver.Start(CancellationToken);
+        await using var receiver = await StartTestReceiver();
         receiver.Delay = TimeSpan.FromSeconds(30);
-        var message = await host.Queue(receiver.Url("/webhooks"), cancellationToken: CancellationToken);
+        var message = await host.Queue(receiver.Url("/webhooks"));
 
-        await host.Deliver(CancellationToken);
+        await host.Deliver();
 
-        var attempt = (await host.GetAttempts(message.MessageId, cancellationToken: CancellationToken)).Single();
+        var attempt = (await host.GetAttempts(message.MessageId)).Single();
         Assert.IsFalse(attempt.IsSuccess);
         Assert.IsNull(attempt.StatusCode);
         Assert.AreEqual("The receiver did not answer within 0.3 seconds.", attempt.Error);
-        Assert.AreEqual(WebhookMessageStatus.Pending, (await host.Get(message.MessageId, cancellationToken: CancellationToken)).Status);
+        Assert.AreEqual(WebhookMessageStatus.Pending, (await host.Get(message.MessageId)).Status);
     }
 
     [TestMethod]
@@ -286,16 +284,16 @@ public class DeliveryTest(TestContext testContext)
         // a port that is taken and takes no connection: no other test's receiver gets it meanwhile
         using var closed = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
         closed.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-        var message = await host.Queue(new Uri($"http://{closed.LocalEndPoint}/webhooks"), cancellationToken: CancellationToken);
+        var message = await host.Queue(new Uri($"http://{closed.LocalEndPoint}/webhooks"));
 
-        var result = await host.Deliver(CancellationToken);
+        var result = await host.Deliver();
 
         Assert.AreEqual(1, result.FailedCount);
-        var attempt = (await host.GetAttempts(message.MessageId, cancellationToken: CancellationToken)).Single();
+        var attempt = (await host.GetAttempts(message.MessageId)).Single();
         Assert.IsFalse(attempt.IsSuccess);
         Assert.IsNull(attempt.StatusCode);
         Assert.IsFalse(string.IsNullOrEmpty(attempt.Error));
-        Assert.AreEqual(WebhookMessageStatus.Pending, (await host.Get(message.MessageId, cancellationToken: CancellationToken)).Status);
+        Assert.AreEqual(WebhookMessageStatus.Pending, (await host.Get(message.MessageId)).Status);
     }
 
     [TestMethod]
@@ -303,19 +301,19 @@ public class DeliveryTest(TestContext testContext)
     public async Task Name_with_several_addresses_is_tried_at_each_until_one_takes_the_connection(
         TestDatabaseProvider provider, bool onHostConnection)
     {
-        var addresses = await Dns.GetHostAddressesAsync("localhost", CancellationToken);
+        var addresses = await Dns.GetHostAddressesAsync("localhost");
         if (addresses.Select(x => x.AddressFamily).Distinct().Count() < 2 || !CanListenOn(addresses[^1]))
             Assert.Inconclusive("The name localhost has no two addresses to listen on here, so there is no second one to go on to.");
 
         // the receiver listens on the name's last address alone, so its first one takes no connection
         await using var host = await CreateHost(provider, onHostConnection);
-        await using var receiver = await TestReceiver.Start(addresses[^1], CancellationToken);
+        await using var receiver = await StartTestReceiver(addresses[^1]);
 
-        var message = await host.Queue(new Uri($"http://localhost:{receiver.BaseUri.Port}/webhooks"), cancellationToken: CancellationToken);
-        await host.Deliver(CancellationToken);
+        var message = await host.Queue(new Uri($"http://localhost:{receiver.BaseUri.Port}/webhooks"));
+        await host.Deliver();
 
         Assert.HasCount(1, receiver.Requests);
-        Assert.AreEqual(WebhookMessageStatus.Succeeded, (await host.Get(message.MessageId, cancellationToken: CancellationToken)).Status);
+        Assert.AreEqual(WebhookMessageStatus.Succeeded, (await host.Get(message.MessageId)).Status);
     }
 
     [TestMethod]
@@ -323,19 +321,19 @@ public class DeliveryTest(TestContext testContext)
     public async Task Expired_message_is_given_up_without_a_request(TestDatabaseProvider provider, bool onHostConnection)
     {
         await using var host = await CreateHost(provider, onHostConnection);
-        await using var receiver = await TestReceiver.Start(CancellationToken);
-        var message = await host.Queue(receiver.Url("/webhooks"), lifetime: TimeSpan.FromMinutes(1), cancellationToken: CancellationToken);
+        await using var receiver = await StartTestReceiver();
+        var message = await host.Queue(receiver.Url("/webhooks"), lifetime: TimeSpan.FromMinutes(1));
         host.Time.Advance(TimeSpan.FromMinutes(1));
 
-        var result = await host.Deliver(CancellationToken);
+        var result = await host.Deliver();
 
         Assert.AreEqual(1, result.FailedCount);
         Assert.IsEmpty(receiver.Requests);
-        var expired = await host.Get(message.MessageId, cancellationToken: CancellationToken);
+        var expired = await host.Get(message.MessageId);
         Assert.AreEqual(WebhookMessageStatus.Failed, expired.Status);
         Assert.AreEqual(0, expired.AttemptCount);
         Assert.AreEqual("The message expired before it was delivered.", expired.LastError);
-        Assert.IsEmpty(await host.GetAttempts(message.MessageId, cancellationToken: CancellationToken));
+        Assert.IsEmpty(await host.GetAttempts(message.MessageId));
     }
 
     [TestMethod]
@@ -346,17 +344,17 @@ public class DeliveryTest(TestContext testContext)
         await using var host = await CreateHost(provider, onHostConnection,
             options => options.RetryDelays = [TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(50)]);
 
-        await using var receiver = await TestReceiver.Start(CancellationToken);
+        await using var receiver = await StartTestReceiver();
         receiver.StatusCode = 500;
-        var message = await host.Queue(receiver.Url("/webhooks"), lifetime: TimeSpan.FromSeconds(60), cancellationToken: CancellationToken);
+        var message = await host.Queue(receiver.Url("/webhooks"), lifetime: TimeSpan.FromSeconds(60));
 
         // the second attempt, 10 seconds on, comes before the expiry; the third, 60 seconds on, would not
-        await host.Deliver(CancellationToken);
-        Assert.AreEqual(WebhookMessageStatus.Pending, (await host.Get(message.MessageId, cancellationToken: CancellationToken)).Status);
+        await host.Deliver();
+        Assert.AreEqual(WebhookMessageStatus.Pending, (await host.Get(message.MessageId)).Status);
         host.Time.Advance(TimeSpan.FromSeconds(10));
-        await host.Deliver(CancellationToken);
+        await host.Deliver();
 
-        var givenUp = await host.Get(message.MessageId, cancellationToken: CancellationToken);
+        var givenUp = await host.Get(message.MessageId);
         Assert.AreEqual(WebhookMessageStatus.Failed, givenUp.Status);
         Assert.AreEqual(2, givenUp.AttemptCount);
         Assert.AreEqual("The receiver answered 500 (InternalServerError).", givenUp.LastError);
@@ -368,18 +366,18 @@ public class DeliveryTest(TestContext testContext)
         bool onHostConnection)
     {
         await using var host = await CreateHost(provider, onHostConnection);
-        await using var receiver = await TestReceiver.Start(CancellationToken);
-        var message = await host.Queue(receiver.Url("/webhooks"), cancellationToken: CancellationToken);
+        await using var receiver = await StartTestReceiver();
+        var message = await host.Queue(receiver.Url("/webhooks"));
         host.Subscribers.Remove(TestWebhookHost.SubscriberId);
 
-        var result = await host.Deliver(CancellationToken);
+        var result = await host.Deliver();
 
         Assert.AreEqual(1, result.FailedCount);
         Assert.IsEmpty(receiver.Requests);
-        var givenUp = await host.Get(message.MessageId, cancellationToken: CancellationToken);
+        var givenUp = await host.Get(message.MessageId);
         Assert.AreEqual(WebhookMessageStatus.Failed, givenUp.Status);
         Assert.AreEqual("The subscriber is no more.", givenUp.LastError);
-        Assert.IsEmpty(await host.GetAttempts(message.MessageId, cancellationToken: CancellationToken));
+        Assert.IsEmpty(await host.GetAttempts(message.MessageId));
     }
 
     [TestMethod]
@@ -388,21 +386,21 @@ public class DeliveryTest(TestContext testContext)
         TestDatabaseProvider provider, bool onHostConnection)
     {
         await using var host = await CreateHost(provider, onHostConnection);
-        await using var receiver = await TestReceiver.Start(CancellationToken);
-        var message = await host.Queue(receiver.Url("/webhooks"), cancellationToken: CancellationToken);
+        await using var receiver = await StartTestReceiver();
+        var message = await host.Queue(receiver.Url("/webhooks"));
         var now = host.Time.GetUtcNow().UtcDateTime;
         var failure = new InvalidOperationException("Login failed for the shop's database at db-1.internal.");
         host.Subscribers.Failure = failure;
 
-        var result = await host.Deliver(CancellationToken);
+        var result = await host.Deliver();
 
         Assert.AreEqual(0, result.SucceededCount + result.FailedCount);
         Assert.IsEmpty(receiver.Requests);
-        var waiting = await host.Get(message.MessageId, cancellationToken: CancellationToken);
+        var waiting = await host.Get(message.MessageId);
         Assert.AreEqual(WebhookMessageStatus.Pending, waiting.Status);
         Assert.AreEqual(0, waiting.AttemptCount);
         AssertTime(now + TimeSpan.FromMinutes(1), waiting.NextAttemptTime);
-        Assert.IsEmpty(await host.GetAttempts(message.MessageId, cancellationToken: CancellationToken));
+        Assert.IsEmpty(await host.GetAttempts(message.MessageId));
 
         // the host's own failure is the log's alone: a host may show a message's error to its subscriber
         Assert.AreEqual("The host could not look up the message's subscriber; the message waits.", waiting.LastError);
@@ -411,9 +409,9 @@ public class DeliveryTest(TestContext testContext)
 
         host.Subscribers.Failure = null;
         host.Time.Advance(TimeSpan.FromMinutes(1));
-        await host.Deliver(CancellationToken);
+        await host.Deliver();
 
-        var delivered = await host.Get(message.MessageId, cancellationToken: CancellationToken);
+        var delivered = await host.Get(message.MessageId);
         Assert.AreEqual(WebhookMessageStatus.Succeeded, delivered.Status);
         Assert.AreEqual(1, delivered.AttemptCount);
         Assert.IsNull(delivered.LastError);
@@ -427,21 +425,21 @@ public class DeliveryTest(TestContext testContext)
         await using var host = await CreateHost(provider, onHostConnection,
             options => options.StartTimeout = TimeSpan.FromMilliseconds(300));
 
-        await using var receiver = await TestReceiver.Start(CancellationToken);
-        var message = await host.Queue(receiver.Url("/webhooks"), cancellationToken: CancellationToken);
+        await using var receiver = await StartTestReceiver();
+        var message = await host.Queue(receiver.Url("/webhooks"));
         var now = host.Time.GetUtcNow().UtcDateTime;
 
         // as on a database that takes no command: the lookup ends by its token alone
         host.Subscribers.BeforeAnswer = token => Task.Delay(Timeout.Infinite, token);
-        var result = await host.Deliver(CancellationToken);
+        var result = await host.Deliver();
 
         Assert.AreEqual(0, result.SucceededCount + result.FailedCount);
         await AssertWaiting(host, receiver, message, now, "The host could not look up the message's subscriber; the message waits.");
 
         host.Subscribers.BeforeAnswer = null;
         host.Time.Advance(TimeSpan.FromMinutes(1));
-        await host.Deliver(CancellationToken);
-        Assert.AreEqual(WebhookMessageStatus.Succeeded, (await host.Get(message.MessageId, cancellationToken: CancellationToken)).Status);
+        await host.Deliver();
+        Assert.AreEqual(WebhookMessageStatus.Succeeded, (await host.Get(message.MessageId)).Status);
     }
 
     [TestMethod]
@@ -452,13 +450,13 @@ public class DeliveryTest(TestContext testContext)
         await using var host = await CreateHost(provider, onHostConnection,
             options => options.StartTimeout = TimeSpan.FromMilliseconds(300));
 
-        await using var receiver = await TestReceiver.Start(CancellationToken);
-        var message = await host.Queue(receiver.Url("/webhooks"), cancellationToken: CancellationToken);
+        await using var receiver = await StartTestReceiver();
+        var message = await host.Queue(receiver.Url("/webhooks"));
         var now = host.Time.GetUtcNow().UtcDateTime;
 
         // a lookup that goes on past its token: a request begun so late could be under way when the hold is over
-        host.Subscribers.BeforeAnswer = _ => Task.Delay(TimeSpan.FromMilliseconds(700), CancellationToken);
-        var result = await host.Deliver(CancellationToken);
+        host.Subscribers.BeforeAnswer = _ => Task.Delay(TimeSpan.FromMilliseconds(700), TestCt);
+        var result = await host.Deliver();
 
         Assert.AreEqual(0, result.SucceededCount + result.FailedCount);
         await AssertWaiting(host, receiver, message, now, "The host took too long to get the message ready; the message waits.");
@@ -472,24 +470,24 @@ public class DeliveryTest(TestContext testContext)
         await using var host = await CreateHost(provider, onHostConnection,
             options => options.StartTimeout = TimeSpan.FromMilliseconds(300));
 
-        await using var receiver = await TestReceiver.Start(CancellationToken);
-        var message = await host.Queue(receiver.Url("/webhooks"), cancellationToken: CancellationToken);
+        await using var receiver = await StartTestReceiver();
+        var message = await host.Queue(receiver.Url("/webhooks"));
         var now = host.Time.GetUtcNow().UtcDateTime;
 
         // as a claim that waited for another transaction to let go of the row: the hold is counted from before it
         host.Commands.BeforeCommand = command => TestCommandInterceptor.IsClaim(command)
-            ? Task.Delay(TimeSpan.FromMilliseconds(700), CancellationToken)
+            ? Task.Delay(TimeSpan.FromMilliseconds(700))
             : Task.CompletedTask;
 
-        var result = await host.Deliver(CancellationToken);
+        var result = await host.Deliver();
 
         Assert.AreEqual(0, result.SucceededCount + result.FailedCount);
         await AssertWaiting(host, receiver, message, now, "The host took too long to get the message ready; the message waits.");
 
         host.Commands.BeforeCommand = null;
         host.Time.Advance(TimeSpan.FromMinutes(1));
-        await host.Deliver(CancellationToken);
-        Assert.AreEqual(WebhookMessageStatus.Succeeded, (await host.Get(message.MessageId, cancellationToken: CancellationToken)).Status);
+        await host.Deliver();
+        Assert.AreEqual(WebhookMessageStatus.Succeeded, (await host.Get(message.MessageId)).Status);
     }
 
     // no request was made, and the message is as it was but for its wait of a minute and what it says of it
@@ -497,14 +495,14 @@ public class DeliveryTest(TestContext testContext)
         string error)
     {
         Assert.IsEmpty(receiver.Requests);
-        var waiting = await host.Get(message.MessageId, cancellationToken: CancellationToken);
+        var waiting = await host.Get(message.MessageId);
         Assert.AreEqual(WebhookMessageStatus.Pending, waiting.Status);
         Assert.AreEqual(0, waiting.AttemptCount);
         Assert.AreEqual(error, waiting.LastError);
         AssertTime(now + TimeSpan.FromMinutes(1), waiting.NextAttemptTime);
-        Assert.IsEmpty(await host.GetAttempts(message.MessageId, cancellationToken: CancellationToken));
+        Assert.IsEmpty(await host.GetAttempts(message.MessageId));
         await using var dbContext = host.CreateDbContext();
-        Assert.IsNull((await dbContext.Messages.AsNoTracking().SingleAsync(CancellationToken)).LockToken, "it is held no more");
+        Assert.IsNull((await dbContext.Messages.AsNoTracking().SingleAsync()).LockToken, "it is held no more");
     }
 
     [TestMethod]
@@ -513,20 +511,20 @@ public class DeliveryTest(TestContext testContext)
         TestDatabaseProvider provider, bool onHostConnection)
     {
         await using var host = await CreateHost(provider, onHostConnection, options => options.RetryDelays = []);
-        await using var receiver = await TestReceiver.Start(CancellationToken);
+        await using var receiver = await StartTestReceiver();
         receiver.StatusCode = 500;
-        var message = await host.Queue(receiver.Url("/webhooks"), lifetime: TimeSpan.FromMinutes(1), cancellationToken: CancellationToken);
+        var message = await host.Queue(receiver.Url("/webhooks"), lifetime: TimeSpan.FromMinutes(1));
 
         // twice: each time it lives as long as it was queued to, not as long as the retry before left it
         for (var i = 0; i < 2; i++) {
-            await host.Deliver(CancellationToken);
-            Assert.AreEqual(WebhookMessageStatus.Failed, (await host.Get(message.MessageId, cancellationToken: CancellationToken)).Status);
+            await host.Deliver();
+            Assert.AreEqual(WebhookMessageStatus.Failed, (await host.Get(message.MessageId)).Status);
             host.Time.Advance(TimeSpan.FromMinutes(10));
             var now = host.Time.GetUtcNow().UtcDateTime;
 
             await using var scope = host.Services.CreateAsyncScope();
             var retried = await scope.ServiceProvider.GetRequiredService<WebhookMessageService>()
-                .Retry(TestWebhookHost.SubscriberId, message.MessageId, CancellationToken);
+                .Retry(TestWebhookHost.SubscriberId, message.MessageId, TestCt);
 
             Assert.AreEqual(WebhookMessageStatus.Pending, retried.Status);
             Assert.AreEqual(0, retried.AttemptCount);
@@ -536,10 +534,10 @@ public class DeliveryTest(TestContext testContext)
         }
 
         receiver.StatusCode = 200;
-        await host.Deliver(CancellationToken);
+        await host.Deliver();
 
-        Assert.AreEqual(WebhookMessageStatus.Succeeded, (await host.Get(message.MessageId, cancellationToken: CancellationToken)).Status);
-        Assert.HasCount(3, await host.GetAttempts(message.MessageId, cancellationToken: CancellationToken), "the history keeps the attempts before");
+        Assert.AreEqual(WebhookMessageStatus.Succeeded, (await host.Get(message.MessageId)).Status);
+        Assert.HasCount(3, await host.GetAttempts(message.MessageId), "the history keeps the attempts before");
     }
 
     [TestMethod]
@@ -548,24 +546,24 @@ public class DeliveryTest(TestContext testContext)
         bool onHostConnection)
     {
         await using var host = await CreateHost(provider, onHostConnection);
-        await using var receiver = await TestReceiver.Start(CancellationToken);
-        var pending = await host.Queue(receiver.Url("/later"), cancellationToken: CancellationToken);
+        await using var receiver = await StartTestReceiver();
+        var pending = await host.Queue(receiver.Url("/later"));
 
         await using var scope = host.Services.CreateAsyncScope();
         var service = scope.ServiceProvider.GetRequiredService<WebhookMessageService>();
         var exception = await Assert.ThrowsExactlyAsync<InvalidOperationException>(
-            () => service.Retry(TestWebhookHost.SubscriberId, pending.MessageId, CancellationToken));
+            () => service.Retry(TestWebhookHost.SubscriberId, pending.MessageId, TestCt));
 
         Assert.AreEqual($"Only a failed message is put back, and message {pending.MessageId} has not failed.", exception.Message);
 
-        await host.Deliver(CancellationToken);
+        await host.Deliver();
         await Assert.ThrowsExactlyAsync<InvalidOperationException>(
-            () => service.Retry(TestWebhookHost.SubscriberId, pending.MessageId, CancellationToken));
+            () => service.Retry(TestWebhookHost.SubscriberId, pending.MessageId, TestCt));
 
-        var delivered = await host.Get(pending.MessageId, cancellationToken: CancellationToken);
+        var delivered = await host.Get(pending.MessageId);
         Assert.AreEqual(WebhookMessageStatus.Succeeded, delivered.Status);
         Assert.AreEqual(1, delivered.AttemptCount);
-        await host.Deliver(CancellationToken);
+        await host.Deliver();
         Assert.HasCount(1, receiver.Requests, "a delivered message is not sent again");
     }
 
@@ -584,14 +582,14 @@ public class DeliveryTest(TestContext testContext)
         };
 
         await using var host = await CreateHost(provider, onHostConnection);
-        await using var receiver = await TestReceiver.Start(CancellationToken);
+        await using var receiver = await StartTestReceiver();
         foreach (var (secrets, error) in refused) {
             host.Subscribers.Set(TestWebhookHost.SubscriberId, new WebhookSubscriber { SigningSecrets = secrets });
-            var message = await host.Queue(receiver.Url("/webhooks"), cancellationToken: CancellationToken);
+            var message = await host.Queue(receiver.Url("/webhooks"));
 
-            await host.Deliver(CancellationToken);
+            await host.Deliver();
 
-            var attempt = (await host.GetAttempts(message.MessageId, cancellationToken: CancellationToken)).Single();
+            var attempt = (await host.GetAttempts(message.MessageId)).Single();
             Assert.IsFalse(attempt.IsSuccess);
             Assert.AreEqual(error, attempt.Error);
         }
@@ -605,7 +603,7 @@ public class DeliveryTest(TestContext testContext)
         bool onHostConnection)
     {
         await using var host = await CreateHost(provider, onHostConnection);
-        await using var receiver = await TestReceiver.Start(CancellationToken);
+        await using var receiver = await StartTestReceiver();
 
         // a header's name that can't be one: the failure repeats it in whole, and a column takes no more than it has
         host.Subscribers.Set(TestWebhookHost.SubscriberId, new WebhookSubscriber {
@@ -613,15 +611,15 @@ public class DeliveryTest(TestContext testContext)
             Headers = new Dictionary<string, string> { [new string('x', 1500) + " y"] = "1" }
         });
 
-        var message = await host.Queue(receiver.Url("/webhooks"), cancellationToken: CancellationToken);
+        var message = await host.Queue(receiver.Url("/webhooks"));
 
-        var result = await host.Deliver(CancellationToken);
+        var result = await host.Deliver();
 
         Assert.AreEqual(1, result.FailedCount);
-        var error = (await host.GetAttempts(message.MessageId, cancellationToken: CancellationToken)).Single().Error;
+        var error = (await host.GetAttempts(message.MessageId)).Single().Error;
         Assert.IsNotNull(error);
         Assert.AreEqual(1000, error.Length);
-        Assert.AreEqual(error, (await host.Get(message.MessageId, cancellationToken: CancellationToken)).LastError);
+        Assert.AreEqual(error, (await host.Get(message.MessageId)).LastError);
     }
 
     [TestMethod]
@@ -630,10 +628,10 @@ public class DeliveryTest(TestContext testContext)
         TestDatabaseProvider provider, bool onHostConnection)
     {
         await using var host = await CreateHost(provider, onHostConnection);
-        await using var receiver = await TestReceiver.Start(CancellationToken);
+        await using var receiver = await StartTestReceiver();
         host.Subscribers.Set("shop-2");
-        await host.Queue(receiver.Url("/removed"), cancellationToken: CancellationToken);
-        var kept = await host.Queue(receiver.Url("/kept"), subscriberId: "shop-2", cancellationToken: CancellationToken);
+        await host.Queue(receiver.Url("/removed"));
+        var kept = await host.Queue(receiver.Url("/kept"), subscriberId: "shop-2");
 
         // both requests are under way when the first subscriber's messages are removed
         var removed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -645,22 +643,22 @@ public class DeliveryTest(TestContext testContext)
                 return;
             }
 
-            await TestWait.Until(() => receiver.Requests.Count == 2, "both requests are under way", CancellationToken);
+            await TestWait.Until(() => receiver.Requests.Count == 2, "both requests are under way");
             await using var scope = host.Services.CreateAsyncScope();
             await scope.ServiceProvider.GetRequiredService<WebhookMessageService>()
-                .DeleteBySubscriber(TestWebhookHost.SubscriberId, CancellationToken);
+                .DeleteBySubscriber(TestWebhookHost.SubscriberId, TestCt);
 
             removed.SetResult();
         };
 
         // ReSharper restore AccessToDisposedClosure
 
-        var result = await host.Deliver(CancellationToken);
+        var result = await host.Deliver();
 
         Assert.AreEqual(1, result.SucceededCount, "the other subscriber's message is delivered");
         Assert.AreEqual(0, result.FailedCount);
         Assert.HasCount(2, receiver.Requests, "and no request was made twice");
-        var delivered = await host.Get(kept.MessageId, "shop-2", cancellationToken: CancellationToken);
+        var delivered = await host.Get(kept.MessageId, "shop-2");
         Assert.AreEqual(WebhookMessageStatus.Succeeded, delivered.Status);
         Assert.AreEqual(1, delivered.AttemptCount);
         Assert.Contains(x => x.Level == LogLevel.Warning &&
@@ -668,8 +666,8 @@ public class DeliveryTest(TestContext testContext)
             host.Log.Entries);
 
         await using var dbContext = host.CreateDbContext();
-        Assert.AreEqual(1, await dbContext.Messages.CountAsync(CancellationToken));
-        Assert.AreEqual(1, await dbContext.Attempts.CountAsync(CancellationToken), "nothing is kept of the removed message's attempt");
+        Assert.AreEqual(1, await dbContext.Messages.CountAsync());
+        Assert.AreEqual(1, await dbContext.Attempts.CountAsync(), "nothing is kept of the removed message's attempt");
     }
 
     [TestMethod]
@@ -678,16 +676,16 @@ public class DeliveryTest(TestContext testContext)
         bool onHostConnection)
     {
         await using var host = await CreateHost(provider, onHostConnection, options => options.MaxConcurrentDeliveries = 1);
-        await using var receiver = await TestReceiver.Start(CancellationToken);
+        await using var receiver = await StartTestReceiver();
         receiver.SetStatusCode("/retried", 500);
-        await host.Queue(receiver.Url("/retried"), cancellationToken: CancellationToken);
-        await host.Deliver(CancellationToken);
+        await host.Queue(receiver.Url("/retried"));
+        await host.Deliver();
 
         // the retry has been due for a second when the new message is queued
         host.Time.Advance(TimeSpan.FromSeconds(6));
-        await host.Queue(receiver.Url("/new"), cancellationToken: CancellationToken);
+        await host.Queue(receiver.Url("/new"));
         receiver.SetStatusCode("/retried", 200);
-        var result = await host.Deliver(CancellationToken);
+        var result = await host.Deliver();
 
         Assert.AreEqual(2, result.SucceededCount);
         Assert.AreSequenceEqual(["/retried", "/new", "/retried"], receiver.Requests.Select(x => x.Path).ToArray());
@@ -699,12 +697,12 @@ public class DeliveryTest(TestContext testContext)
         bool onHostConnection)
     {
         await using var host = await CreateHost(provider, onHostConnection, options => options.MaxConcurrentDeliveries = 1);
-        await using var receiver = await TestReceiver.Start(CancellationToken);
+        await using var receiver = await StartTestReceiver();
         receiver.StatusCode = 500;
-        await host.Queue(receiver.Url("/a"), cancellationToken: CancellationToken);
-        await host.Queue(receiver.Url("/b"), cancellationToken: CancellationToken);
-        await host.Queue(receiver.Url("/c"), cancellationToken: CancellationToken);
-        await host.Deliver(CancellationToken);
+        await host.Queue(receiver.Url("/a"));
+        await host.Queue(receiver.Url("/b"));
+        await host.Queue(receiver.Url("/c"));
+        await host.Deliver();
         host.Time.Advance(TimeSpan.FromSeconds(5));
         receiver.StatusCode = 200;
 
@@ -716,13 +714,13 @@ public class DeliveryTest(TestContext testContext)
             if (receiver.Requests.Count != 4)
                 return;
 
-            await host.Queue(receiver.Url("/new"), cancellationToken: CancellationToken);
-            await Task.Delay(TimeSpan.FromMilliseconds(1200), CancellationToken);
+            await host.Queue(receiver.Url("/new"));
+            await Task.Delay(TimeSpan.FromMilliseconds(1200));
         };
 
         // ReSharper restore AccessToDisposedClosure
 
-        var result = await host.Deliver(CancellationToken);
+        var result = await host.Deliver();
 
         Assert.AreEqual(4, result.SucceededCount);
         Assert.AreSequenceEqual(["/a", "/b", "/c", "/a", "/new", "/b", "/c"],
@@ -734,9 +732,9 @@ public class DeliveryTest(TestContext testContext)
     public async Task Run_that_fails_cuts_off_no_turn_under_way(TestDatabaseProvider provider, bool onHostConnection)
     {
         await using var host = await CreateHost(provider, onHostConnection);
-        await using var receiver = await TestReceiver.Start(CancellationToken);
-        await host.Queue(receiver.Url("/webhooks"), cancellationToken: CancellationToken);
-        await host.Queue(receiver.Url("/webhooks"), cancellationToken: CancellationToken);
+        await using var receiver = await StartTestReceiver();
+        await host.Queue(receiver.Url("/webhooks"));
+        await host.Queue(receiver.Url("/webhooks"));
 
         // one message's claim fails, as on a database that is gone for a moment, while the other's request is under way
         var claimCount = 0;
@@ -751,25 +749,25 @@ public class DeliveryTest(TestContext testContext)
 
         receiver.BeforeAnswer = async _ => {
             await failed.Task;
-            await Task.Delay(TimeSpan.FromMilliseconds(300), CancellationToken);
+            await Task.Delay(TimeSpan.FromMilliseconds(300));
         };
 
-        var exception = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => host.Deliver(CancellationToken));
+        var exception = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => host.Deliver());
 
         // the run ended only when the other message's turn had: its request was answered, and written
         Assert.AreEqual("The database is gone.", exception.Message);
         Assert.HasCount(1, receiver.Requests);
         await using var dbContext = host.CreateDbContext();
-        var rows = await dbContext.Messages.AsNoTracking().OrderBy(x => x.AttemptCount).ToArrayAsync(CancellationToken);
+        var rows = await dbContext.Messages.AsNoTracking().OrderBy(x => x.AttemptCount).ToArrayAsync();
         Assert.AreEqual(WebhookMessageStatus.Pending, rows[0].Status);
         Assert.IsNull(rows[0].LockToken, "the claim that failed holds nothing");
         Assert.AreEqual(WebhookMessageStatus.Succeeded, rows[1].Status);
         Assert.AreEqual(1, rows[1].AttemptCount);
-        Assert.AreEqual(1, await dbContext.Attempts.CountAsync(CancellationToken));
+        Assert.AreEqual(1, await dbContext.Attempts.CountAsync());
 
         host.Commands.BeforeCommand = null;
         receiver.BeforeAnswer = null;
-        var again = await host.Deliver(CancellationToken);
+        var again = await host.Deliver();
         Assert.AreEqual(1, again.SucceededCount);
         Assert.HasCount(2, receiver.Requests);
     }

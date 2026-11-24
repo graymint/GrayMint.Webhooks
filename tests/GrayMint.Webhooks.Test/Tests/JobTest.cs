@@ -9,10 +9,8 @@ namespace GrayMint.Webhooks.Test.Tests;
 
 // The delivery's job, as a host runs it.
 [TestClass]
-public class JobTest(TestContext testContext)
+public class JobTest : TestBase
 {
-    private CancellationToken CancellationToken => testContext.CancellationToken;
-
     private static IHostedService GetJob(TestWebhookHost host)
     {
         return host.Services.GetServices<IHostedService>().OfType<WebhookDeliveryJob>().Single();
@@ -31,13 +29,13 @@ public class JobTest(TestContext testContext)
     {
         // queued through another host of the app, which has a signal of its own
         await using var otherHost = TestWebhookHost.CreateBeside(host, delivers: false);
-        await otherHost.Queue(receiver.Url("/first-run"), cancellationToken: CancellationToken);
+        await otherHost.Queue(receiver.Url("/first-run"));
         var job = GetJob(host);
-        await job.StartAsync(CancellationToken);
-        await TestWait.Until(() => receiver.Requests.Count == 1, "the job's first run delivered", CancellationToken);
+        await job.StartAsync(TestCt);
+        await TestWait.Until(() => receiver.Requests.Count == 1, "the job's first run delivered");
 
         // a run waits for the one before it to end: when this one is over, so is the job's first
-        await host.Deliver(CancellationToken);
+        await host.Deliver();
         return job;
     }
 
@@ -46,32 +44,32 @@ public class JobTest(TestContext testContext)
     public async Task Job_delivers_at_once_a_message_that_its_own_call_committed(TestDatabaseProvider provider)
     {
         // an hour between its looks: only the signal can wake it
-        await using var host = await TestWebhookHost.Create(provider, cancellationToken: CancellationToken);
-        await using var receiver = await TestReceiver.Start(CancellationToken);
+        await using var host = await CreateTestWebhookHost(provider);
+        await using var receiver = await StartTestReceiver();
         var job = await StartJobAndLetItWait(host, receiver);
 
         // the scope lives on, so it is the commit that woke the job, and not the scope's end
         await using var scope = host.Services.CreateAsyncScope();
         await scope.ServiceProvider.GetRequiredService<WebhookMessageService>()
-            .Create(Request(receiver.Url("/webhooks")), CancellationToken);
+            .Create(Request(receiver.Url("/webhooks")), TestCt);
 
-        await TestWait.Until(() => receiver.Requests.Count == 2, "the message arrived", CancellationToken);
-        await job.StopAsync(CancellationToken);
+        await TestWait.Until(() => receiver.Requests.Count == 2, "the message arrived");
+        await job.StopAsync(TestCt);
     }
 
     [TestMethod]
     [EveryDatabase]
     public async Task Job_delivers_a_message_of_the_hosts_transaction_as_its_scope_ends(TestDatabaseProvider provider)
     {
-        await using var host = await TestWebhookHost.Create(provider, onHostConnection: true, cancellationToken: CancellationToken);
-        await using var receiver = await TestReceiver.Start(CancellationToken);
+        await using var host = await CreateTestWebhookHost(provider, onHostConnection: true);
+        await using var receiver = await StartTestReceiver();
         var job = await StartJobAndLetItWait(host, receiver);
 
         // A job woken as the message is written would look before the host commits, find nothing, and wait its hour.
         await QueueInHostsTransaction(host, receiver);
 
-        await TestWait.Until(() => receiver.Requests.Count == 2, "the message arrived", CancellationToken);
-        await job.StopAsync(CancellationToken);
+        await TestWait.Until(() => receiver.Requests.Count == 2, "the message arrived");
+        await job.StopAsync(TestCt);
     }
 
     // a message queued in a transaction of the host's, which commits; the scope ends as this returns, which wakes the job
@@ -79,53 +77,53 @@ public class JobTest(TestContext testContext)
     {
         await using var scope = host.Services.CreateAsyncScope();
         var shopDbContext = scope.ServiceProvider.GetRequiredService<TestShopDbContext>();
-        await using var transaction = await shopDbContext.Database.BeginTransactionAsync(CancellationToken);
+        await using var transaction = await shopDbContext.Database.BeginTransactionAsync();
         await scope.ServiceProvider.GetRequiredService<WebhookMessageService>()
-            .Create(Request(receiver.Url("/webhooks")), CancellationToken);
+            .Create(Request(receiver.Url("/webhooks")), TestCt);
 
-        await transaction.CommitAsync(CancellationToken);
+        await transaction.CommitAsync();
     }
 
     [TestMethod]
     [EveryDatabase]
     public async Task Job_delivers_at_once_a_message_that_is_put_back(TestDatabaseProvider provider)
     {
-        await using var host = await TestWebhookHost.Create(provider, options => options.RetryDelays = [], cancellationToken: CancellationToken);
-        await using var receiver = await TestReceiver.Start(CancellationToken);
+        await using var host = await CreateTestWebhookHost(provider, options => options.RetryDelays = []);
+        await using var receiver = await StartTestReceiver();
         receiver.SetStatusCode("/webhooks", 500);
         var job = await StartJobAndLetItWait(host, receiver);
-        var message = await host.Queue(receiver.Url("/webhooks"), cancellationToken: CancellationToken);
-        await TestWait.Until(() => receiver.Requests.Count == 2, "the message's one attempt was made", CancellationToken);
+        var message = await host.Queue(receiver.Url("/webhooks"));
+        await TestWait.Until(() => receiver.Requests.Count == 2, "the message's one attempt was made");
 
         // the run that made the attempt is over, and the job waits again
-        await host.Deliver(CancellationToken);
-        Assert.AreEqual(WebhookMessageStatus.Failed, (await host.Get(message.MessageId, cancellationToken: CancellationToken)).Status);
+        await host.Deliver();
+        Assert.AreEqual(WebhookMessageStatus.Failed, (await host.Get(message.MessageId)).Status);
         receiver.SetStatusCode("/webhooks", 200);
 
         await using var scope = host.Services.CreateAsyncScope();
         await scope.ServiceProvider.GetRequiredService<WebhookMessageService>()
-            .Retry(TestWebhookHost.SubscriberId, message.MessageId, CancellationToken);
+            .Retry(TestWebhookHost.SubscriberId, message.MessageId, TestCt);
 
-        await TestWait.Until(() => receiver.Requests.Count == 3, "the message went again", CancellationToken);
-        await job.StopAsync(CancellationToken);
+        await TestWait.Until(() => receiver.Requests.Count == 3, "the message went again");
+        await job.StopAsync(TestCt);
     }
 
     [TestMethod]
     [EveryDatabase]
     public async Task Job_delivers_what_another_host_queued_at_its_next_look(TestDatabaseProvider provider)
     {
-        await using var host = await TestWebhookHost.Create(provider,
-            options => options.PollInterval = TimeSpan.FromMilliseconds(200), cancellationToken: CancellationToken);
+        await using var host = await CreateTestWebhookHost(provider,
+            options => options.PollInterval = TimeSpan.FromMilliseconds(200));
 
         await using var queuingHost = TestWebhookHost.CreateBeside(host, delivers: false);
-        await using var receiver = await TestReceiver.Start(CancellationToken);
+        await using var receiver = await StartTestReceiver();
         var job = await StartJobAndLetItWait(host, receiver);
 
         // nothing wakes this host's job for it
-        await queuingHost.Queue(receiver.Url("/webhooks"), cancellationToken: CancellationToken);
+        await queuingHost.Queue(receiver.Url("/webhooks"));
 
-        await TestWait.Until(() => receiver.Requests.Count == 2, "the message arrived", CancellationToken);
-        await job.StopAsync(CancellationToken);
+        await TestWait.Until(() => receiver.Requests.Count == 2, "the message arrived");
+        await job.StopAsync(TestCt);
     }
 
     [TestMethod]
@@ -133,21 +131,21 @@ public class JobTest(TestContext testContext)
     public async Task Job_goes_on_after_a_run_that_failed(TestDatabaseProvider provider)
     {
         // its first run fails, as any run does here: the database is not there yet
-        await using var host = TestWebhookHost.CreateEmpty(provider);
-        await using var receiver = await TestReceiver.Start(CancellationToken);
+        await using var host = CreateEmptyTestWebhookHost(provider);
+        await using var receiver = await StartTestReceiver();
         var job = GetJob(host);
-        await job.StartAsync(CancellationToken);
+        await job.StartAsync(TestCt);
         await TestWait.Until(
             () => host.Log.Entries.Any(x => x is {
                 Level: LogLevel.Error, Message: "The webhooks' delivery failed; it runs again after its interval."
             }),
-            "the job's first run failed", CancellationToken);
+            "the job's first run failed");
 
         // an hour between its looks: a job that had stopped would not be woken by the message
-        await host.Services.UseGrayMintWebhooks(CancellationToken);
-        await host.Queue(receiver.Url("/webhooks"), cancellationToken: CancellationToken);
+        await host.Services.UseGrayMintWebhooks(TestCt);
+        await host.Queue(receiver.Url("/webhooks"));
 
-        await TestWait.Until(() => receiver.Requests.Count == 1, "the message arrived", CancellationToken);
-        await job.StopAsync(CancellationToken);
+        await TestWait.Until(() => receiver.Requests.Count == 1, "the message arrived");
+        await job.StopAsync(TestCt);
     }
 }

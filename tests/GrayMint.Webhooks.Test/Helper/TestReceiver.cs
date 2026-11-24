@@ -35,13 +35,13 @@ public sealed class TestReceiver : IAsyncDisposable
     public Uri BaseUri => new(_app.Urls.Single());
     public IReadOnlyList<TestReceivedRequest> Requests => [.. _requests];
 
-    public static Task<TestReceiver> Start(CancellationToken cancellationToken)
+    public static Task<TestReceiver> Start(CancellationToken cancellationToken = default)
     {
         return Start(IPAddress.Loopback, cancellationToken);
     }
 
     // on one address of this machine alone, as 127.0.0.1 or ::1
-    public static async Task<TestReceiver> Start(IPAddress address, CancellationToken cancellationToken)
+    public static async Task<TestReceiver> Start(IPAddress address, CancellationToken cancellationToken = default)
     {
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();

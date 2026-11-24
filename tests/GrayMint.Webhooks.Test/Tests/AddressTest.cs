@@ -7,10 +7,8 @@ namespace GrayMint.Webhooks.Test.Tests;
 
 // A message goes by https to a public address alone, so a subscriber can't aim one at the host's own network.
 [TestClass]
-public class AddressTest(TestContext testContext)
+public class AddressTest : TestBase
 {
-    private CancellationToken CancellationToken => testContext.CancellationToken;
-
     [TestMethod]
     [DataRow("8.8.8.8")]
     [DataRow("1.1.1.1")]
@@ -116,17 +114,17 @@ public class AddressTest(TestContext testContext)
     [EveryDatabase]
     public async Task Message_to_an_address_that_is_never_allowed_is_given_up_without_a_request(TestDatabaseProvider provider)
     {
-        await using var host = await TestWebhookHost.Create(provider,
-            options => options.AllowInsecureTargets = false, cancellationToken: CancellationToken);
+        await using var host = await CreateTestWebhookHost(provider,
+            options => options.AllowInsecureTargets = false);
 
-        await using var receiver = await TestReceiver.Start(CancellationToken);
+        await using var receiver = await StartTestReceiver();
         var port = receiver.BaseUri.Port;
-        var byHttp = await host.Queue(receiver.Url("/webhooks"), cancellationToken: CancellationToken);
-        var toThisMachine = await host.Queue(new Uri($"https://127.0.0.1:{port}/webhooks"), cancellationToken: CancellationToken);
-        var toThisMachineV6 = await host.Queue(new Uri($"https://[::1]:{port}/webhooks"), cancellationToken: CancellationToken);
-        var toPrivateNetwork = await host.Queue(new Uri("https://169.254.169.254/latest/meta-data"), cancellationToken: CancellationToken);
+        var byHttp = await host.Queue(receiver.Url("/webhooks"));
+        var toThisMachine = await host.Queue(new Uri($"https://127.0.0.1:{port}/webhooks"));
+        var toThisMachineV6 = await host.Queue(new Uri($"https://[::1]:{port}/webhooks"));
+        var toPrivateNetwork = await host.Queue(new Uri("https://169.254.169.254/latest/meta-data"));
 
-        var result = await host.Deliver(CancellationToken);
+        var result = await host.Deliver();
 
         Assert.AreEqual(4, result.FailedCount);
         Assert.IsEmpty(receiver.Requests);
@@ -140,31 +138,31 @@ public class AddressTest(TestContext testContext)
     [EveryDatabase]
     public async Task Name_that_leads_to_no_public_address_is_refused_as_the_sender_connects(TestDatabaseProvider provider)
     {
-        await using var host = await TestWebhookHost.Create(provider,
-            options => options.AllowInsecureTargets = false, cancellationToken: CancellationToken);
+        await using var host = await CreateTestWebhookHost(provider,
+            options => options.AllowInsecureTargets = false);
 
-        await using var receiver = await TestReceiver.Start(CancellationToken);
+        await using var receiver = await StartTestReceiver();
 
         // the name passes the look at the address, which has no number to judge; its addresses are this machine's
-        var message = await host.Queue(new Uri($"https://localhost:{receiver.BaseUri.Port}/webhooks"), cancellationToken: CancellationToken);
-        var result = await host.Deliver(CancellationToken);
+        var message = await host.Queue(new Uri($"https://localhost:{receiver.BaseUri.Port}/webhooks"));
+        var result = await host.Deliver();
 
         Assert.AreEqual(1, result.FailedCount);
         Assert.IsEmpty(receiver.Requests);
-        var attempt = (await host.GetAttempts(message.MessageId, cancellationToken: CancellationToken)).Single();
+        var attempt = (await host.GetAttempts(message.MessageId)).Single();
         Assert.IsFalse(attempt.IsSuccess);
         Assert.AreEqual("The host localhost has no public address.", attempt.Error);
 
         // a name's addresses change, so it is tried again
-        Assert.AreEqual(WebhookMessageStatus.Pending, (await host.Get(message.MessageId, cancellationToken: CancellationToken)).Status);
+        Assert.AreEqual(WebhookMessageStatus.Pending, (await host.Get(message.MessageId)).Status);
     }
 
     private async Task AssertGivenUp(TestWebhookHost host, WebhookMessage message, string error)
     {
-        var givenUp = await host.Get(message.MessageId, cancellationToken: CancellationToken);
+        var givenUp = await host.Get(message.MessageId);
         Assert.AreEqual(WebhookMessageStatus.Failed, givenUp.Status);
         Assert.AreEqual(error, givenUp.LastError);
         Assert.AreEqual(0, givenUp.AttemptCount);
-        Assert.IsEmpty(await host.GetAttempts(message.MessageId, cancellationToken: CancellationToken));
+        Assert.IsEmpty(await host.GetAttempts(message.MessageId));
     }
 }
