@@ -14,6 +14,7 @@ public class OptionsTest
             (x => x.PollInterval = TimeSpan.Zero, "The poll interval is above zero."),
             (x => x.AttemptTimeout = TimeSpan.Zero, "An attempt's timeout is above zero."),
             (x => x.RetryDelays = [TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(-1)], "A wait before a retry is not below zero."),
+            (x => x.RetentionPeriod = TimeSpan.Zero, "A retention is above zero, or none."),
             (x => x.MaxConcurrentDeliveries = 0, "At least one attempt runs at a time."),
             (x => x.BatchSize = 0, "A look takes at least one message."),
             (x => x.UserAgent = "", "The user agent can't be a User-Agent header: ''."),
@@ -42,5 +43,6 @@ public class OptionsTest
             ], options.RetryDelays.ToArray());
 
         Assert.IsFalse(options.AllowInsecureTargets, "a host's own network is closed to its subscribers unless a test opens it");
+        Assert.IsNull(options.RetentionPeriod, "every message is kept unless the host sets a retention");
     }
 }

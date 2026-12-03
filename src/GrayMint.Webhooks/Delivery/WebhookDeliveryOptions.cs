@@ -26,6 +26,15 @@ public sealed class WebhookDeliveryOptions
         TimeSpan.FromHours(5), TimeSpan.FromHours(10), TimeSpan.FromHours(10)
     ];
 
+    /// <summary>
+    /// How long a message is kept once it was delivered or given up; then a host that delivers removes it, with its
+    /// attempts. Null keeps every message for good. A pending message is never removed, however old: it is still to go.
+    /// </summary>
+    public TimeSpan? RetentionPeriod { get; set; }
+
+    // How often a host removes what its retention has passed, on a job of its own. No option of a host's.
+    internal TimeSpan RetentionInterval { get; set; } = TimeSpan.FromHours(1);
+
     /// <summary>The most attempts under way at once in this host.</summary>
     public int MaxConcurrentDeliveries { get; set; } = 8;
 
@@ -52,6 +61,9 @@ public sealed class WebhookDeliveryOptions
         ArgumentNullException.ThrowIfNull(RetryDelays);
         if (RetryDelays.Any(x => x < TimeSpan.Zero))
             throw new ArgumentException("A wait before a retry is not below zero.", nameof(RetryDelays));
+
+        if (RetentionPeriod <= TimeSpan.Zero)
+            throw new ArgumentException("A retention is above zero, or none.", nameof(RetentionPeriod));
 
         if (MaxConcurrentDeliveries < 1)
             throw new ArgumentException("At least one attempt runs at a time.", nameof(MaxConcurrentDeliveries));

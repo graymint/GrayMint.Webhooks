@@ -9,8 +9,8 @@ namespace GrayMint.Webhooks.Messages;
 
 /// <summary>
 /// The host's hand on its webhooks: it queues a message, reads how messages and their attempts stand, puts a failed
-/// message back, and removes a subscriber's. A message is its subscriber's alone: every call names the subscriber, and
-/// one's message is not there for another.
+/// message back, sends a subscriber's undelivered ones now, and removes a subscriber's. A message is its subscriber's
+/// alone: every call names the subscriber, and one's message is not there for another.
 /// </summary>
 public sealed class WebhookMessageService : IDisposable
 {
@@ -192,6 +192,61 @@ public sealed class WebhookMessageService : IDisposable
         await session.Commit(cancellationToken);
         SignalDelivery(session);
         return retried.ToDto();
+    }
+
+    /// <summary>
+    /// Sends a subscriber's undelivered messages now, as when its receiver is back after being down: each failed one
+    /// is put back as <see cref="Retry"/> puts it back, and each pending one that waits for a later attempt is due now,
+    /// with the attempts it had left. A pending one a delivery holds is left to that delivery. A message still goes after
+    /// the older pending ones of its subject. Delivered messages stay as they are.
+    /// </summary>
+    /// <param name="subscriberId">The subscriber.</param>
+    /// <param name="cancellationToken">The token that cancels the call.</param>
+    /// <returns>How many were put back, and how many made due now.</returns>
+    public async Task<WebhookSendNowResult> SendNow(string subscriberId, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(subscriberId);
+        if (!IsKey(subscriberId))
+            return new WebhookSendNowResult { PutBackCount = 0, MadeDueCount = 0 };
+
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        await using var session = await WebhookSession.Begin(_dbContext, _hostDatabase, isWrite: true, cancellationToken);
+
+        // Only the time of its next attempt, and only where no delivery holds it: a held one is its delivery's, whose
+        // outcome sets that time anyway.
+        var madeDueCount = await _dbContext.Messages
+            .Where(x => x.SubscriberId == subscriberId && x.Status == WebhookMessageStatus.Pending &&
+                        x.NextAttemptTime > now && (x.LockedUntil == null || x.LockedUntil <= now))
+            .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.NextAttemptTime, now), cancellationToken);
+
+        // Each failed one as Retry puts it back, its expiry counted again from now by the lifetime it was queued with:
+        // one statement for each lifetime there is, as a database counts no time from a column alike on both.
+        var lifetimes = await _dbContext.Messages
+            .AsNoTracking()
+            .Where(x => x.SubscriberId == subscriberId && x.Status == WebhookMessageStatus.Failed)
+            .Select(x => x.LifetimeMilliseconds)
+            .Distinct()
+            .ToArrayAsync(cancellationToken);
+
+        var putBackCount = 0;
+        foreach (var lifetimeMilliseconds in lifetimes) {
+            var expirationTime = GetExpirationTime(now, lifetimeMilliseconds);
+            putBackCount += await _dbContext.Messages
+                .Where(x => x.SubscriberId == subscriberId && x.Status == WebhookMessageStatus.Failed &&
+                            x.LifetimeMilliseconds == lifetimeMilliseconds)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(x => x.Status, WebhookMessageStatus.Pending)
+                    .SetProperty(x => x.AttemptCount, 0)
+                    .SetProperty(x => x.NextAttemptTime, now)
+                    .SetProperty(x => x.ExpirationTime, expirationTime)
+                    .SetProperty(x => x.CompletedTime, (DateTime?)null), cancellationToken);
+        }
+
+        await session.Commit(cancellationToken);
+        if (madeDueCount + putBackCount > 0)
+            SignalDelivery(session);
+
+        return new WebhookSendNowResult { PutBackCount = putBackCount, MadeDueCount = madeDueCount };
     }
 
     /// <summary>

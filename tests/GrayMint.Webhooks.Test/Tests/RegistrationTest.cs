@@ -61,9 +61,9 @@ public class RegistrationTest : TestBase
         services.AddGrayMintWebhooksDb(options => host.UseDatabase(options));
         await using var serviceProvider = services.BuildServiceProvider();
 
-        // the start's check comes before the job, so a host that can't deliver stops before its first look
+        // the start's check comes before the jobs, so a host that can't deliver stops before its first look
         var hostedServices = serviceProvider.GetServices<IHostedService>().ToArray();
-        Assert.AreSequenceEqual([typeof(WebhooksStartup), typeof(WebhookDeliveryJob)],
+        Assert.AreSequenceEqual([typeof(WebhooksStartup), typeof(WebhookDeliveryJob), typeof(WebhookRetentionJob)],
             hostedServices.Select(x => x.GetType()).ToArray());
 
         await hostedServices[0].StartAsync(TestCt);

@@ -15,12 +15,12 @@ dotnet add package GrayMint.Webhooks
 
 - **Queues with your change.** On your own connection, a message is written in the transaction you have open: it commits with the change it tells of, or goes with it. Nothing is sent for a change that was rolled back, and no change is left untold.
 - **Delivers at once, and again.** A host that delivers makes the first attempt as the message is committed; for a message in a transaction of yours, as the scope that queued it ends. A message queued in a host that doesn't deliver goes at the next look of one that does, 10 seconds at most unless you say otherwise. A failed one is tried again after 5 seconds, 5 minutes, 30 minutes, 2, 5, 10 and 10 hours, the schedule the specification suggests: eight attempts over some 28 hours, and then the message is given up. You put a failed one back with `Retry`.
-- **Keeps new messages moving.** A first attempt goes before any retry, and a receiver that is slow to answer keeps only its own slot busy: one subscriber whose server is down doesn't hold up the others' new messages.
+- **Keeps new messages moving.** A first attempt goes before any retry, a message put back by hand going as a retry, and a receiver that is slow to answer keeps only its own slot busy: one subscriber whose server is down doesn't hold up the others' new messages.
 - **Signs.** Every request has `webhook-id`, `webhook-timestamp` and `webhook-signature`: an HMAC-SHA256 of the id, the time and the body, as Standard Webhooks has it, so a receiver verifies it with one of that specification's libraries. Two secrets give two signatures, so a secret changes without a missed message. A message never goes unsigned.
 - **Keeps an order.** A subscriber's messages of one subject, such as an order's id, are delivered in the order they were queued: a later one waits until the earlier one is delivered or given up. See [The order of a subject](#the-order-of-a-subject) for what that asks of you.
 - **Runs in any number of hosts.** A delivery claims a message in the database before it sends it, and holds it for as long as it may take with it, so two hosts don't send the same one, and a host that dies with a message leaves it to the others. Delivery is at least once: a receiver may still get a message twice, as when its answer is lost on the way, and tells by `webhook-id`.
 - **Guards your network.** A message goes by https to a public address alone, and never to an address of the machine that sends it. The address is judged as the socket connects to it, so a name can't resolve to one address for a check and to another for the connect; a redirect is an answer, and is never followed. See [What the guard covers](#what-the-guard-covers).
-- **Keeps the history.** Each message has its status, and each attempt its time, its duration, the receiver's status code and what went wrong.
+- **Keeps the history.** Each message has its status, and each attempt its time, its duration, the receiver's status code and what went wrong, for as long as you choose.
 
 ## Use
 
@@ -87,7 +87,7 @@ public class OrderService(ShopDbContext dbContext, WebhookMessageService webhook
 }
 ```
 
-`WebhookMessageService` also reads how messages stand (`Get`, `GetBySubscriber`, `GetAttempts`), puts a failed one back (`Retry`) and removes a subscriber's (`DeleteBySubscriber`). A message is its subscriber's alone: every call names the subscriber.
+`WebhookMessageService` also reads how messages stand (`Get`, `GetBySubscriber`, `GetAttempts`), puts a failed one back (`Retry`), makes a subscriber's undelivered ones due now, as when its receiver is back (`SendNow`), and removes a subscriber's (`DeleteBySubscriber`). A message is its subscriber's alone: every call names the subscriber.
 
 ### A database of their own
 
@@ -113,7 +113,7 @@ Not closed, as the module can't know them: the public addresses of your other se
 
 ### Old messages
 
-The module removes none. A message that is done, `Succeeded` or `Failed`, is yours to remove when it is old enough: map the tables by the names of `WebhooksSchema` and delete it, and its attempts go with it. A `Pending` one is the delivery's: leave it.
+Set `RetentionPeriod` and the hosts that deliver remove a message that is done, `Succeeded` or `Failed`, once it ended longer ago than that, with its attempts, at their next hourly removal. A `Pending` one is never removed, however old. With no retention the module removes none: a message that is done is yours to remove when it is old enough: map the tables by the names of `WebhooksSchema` and delete it, and its attempts go with it. A `Pending` one is the delivery's: leave it.
 
 ## Options
 
@@ -122,6 +122,7 @@ The module removes none. A message that is done, `Succeeded` or `Failed`, is you
 | `PollInterval` | 10 seconds | How often a host looks for due messages: the retries, and what another host queued. |
 | `AttemptTimeout` | 15 seconds | For one attempt, from the address lookup to the receiver's status line. |
 | `RetryDelays` | 5 s, 5 min, 30 min, 2 h, 5 h, 10 h, 10 h | The wait after each failed attempt. |
+| `RetentionPeriod` | none | How long a message is kept once it was delivered or given up; then it is removed, with its attempts. Never a pending one. |
 | `MaxConcurrentDeliveries` | 8 | The most attempts under way at once in a host. |
 | `BatchSize` | 100 | The most due messages one look takes. |
 | `UserAgent` | `GrayMint.Webhooks` | Of every request. |

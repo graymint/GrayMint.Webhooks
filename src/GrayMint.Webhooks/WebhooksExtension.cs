@@ -107,7 +107,14 @@ public static class WebhooksExtension
                 options,
                 serviceProvider.GetRequiredService<TimeProvider>()));
 
+            services.AddSingleton(serviceProvider => new WebhookRetention(
+                serviceProvider.GetRequiredService<IServiceScopeFactory>(),
+                options,
+                serviceProvider.GetRequiredService<TimeProvider>(),
+                serviceProvider.GetRequiredService<ILogger<WebhookRetention>>()));
+
             services.AddHostedService<WebhookDeliveryJob>();
+            services.AddHostedService<WebhookRetentionJob>();
             return services;
         }
 

@@ -118,11 +118,14 @@ public sealed class WebhookDeliveryService
         await using var session = await WebhookSession.Begin(dbContext, scope.ServiceProvider.GetService<HostDatabase>(),
             isWrite: false, cancellationToken);
 
-        // a first attempt before any retry: a receiver that fails, and fails again, keeps no new message waiting
+        // A first attempt before any retry: a receiver that fails, and fails again, keeps no new message waiting. A first
+        // attempt is one never tried and due when it was queued; a retry, a message put back by hand, one given up before
+        // any request and put back, and one a turn postponed wait behind it: a subscriber's many put back at once take no
+        // new one's turn.
         return await dbContext.Messages
             .AsNoTracking()
             .Where(WebhookTurn.IsDue(dbContext, _timeProvider.GetUtcNow().UtcDateTime))
-            .OrderBy(x => x.AttemptCount != 0)
+            .OrderBy(x => x.LastAttemptTime != null || x.NextAttemptTime != x.CreatedTime)
             .ThenBy(x => x.NextAttemptTime)
             .ThenBy(x => x.MessageId)
             .Select(x => x.MessageId)

@@ -3,7 +3,8 @@ namespace GrayMint.Webhooks;
 /// <summary>
 /// Where the webhooks are kept: tables of their own, in a schema of their own, in a database of their own or beside
 /// the host's tables in its database. A host that joins them to its own tables, as for a report, maps them by these
-/// names. It reads them, and removes the messages that are done and old enough; it changes nothing else.
+/// names. It reads them; with no <see cref="Delivery.WebhookDeliveryOptions.RetentionPeriod"/> set, it removes the messages
+/// that are done and old enough itself. It changes nothing else.
 /// </summary>
 public static class WebhooksSchema
 {

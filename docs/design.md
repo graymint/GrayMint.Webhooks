@@ -24,31 +24,15 @@ Three tables in the schema `gmwebhook`, made by the setup from the model, with n
 
 A subscriber's id and a subject compare by every character, their case too, on both databases: one subscriber's messages are never another's whose id differs by its case. Neither ends in white space: SQL Server compares a text as if the spaces at its end were not there, so one that ends so is refused as a message is queued, and names nothing where a message is looked for. No text holds a NUL character, which PostgreSQL refuses and SQL Server keeps.
 
-A host that needs a join with its own tables, as for a report, maps the tables by the names of `WebhooksSchema`. It reads them, and removes the messages that are done and old enough, whose attempts go with them: the module removes none by itself. It changes nothing else.
+A host that needs a join with its own tables, as for a report, maps the tables by the names of `WebhooksSchema` and reads them. It changes nothing in them, but for this: with no retention set (below), it removes the messages that are done and old enough itself, and their attempts go with them.
 
-## The host's transaction
+## Retention
 
-On the host's connection (`AddGrayMintWebhooksDb<THostDbContext>`) every call works in the transaction the host's context has open. A call that writes takes a savepoint first, so what it wrote is taken back when it fails and the host's transaction stays usable; with no transaction open it runs in one of its own. A call that only reads takes none: when it fails inside the host's transaction, as by a cancel, that transaction is the host's to roll back.
+With `RetentionPeriod` set, every host that delivers removes, on a job of its own at its start and then an hour after each run, the messages that were delivered or given up longer ago than it, with their attempts, five hundred to a statement: the delivery's loop never waits for it, though the two meet in the database's locks. A pending message is never removed, however old: it is still to go. The look reads each done status on the index of `(Status, NextAttemptTime)`, as a done message's next attempt was due at or before it ended. The statement that removes checks again what it removes, so a message put back by hand since the look, or ended again since, stays, and two hosts that remove at once remove each row once. A run that fails is logged, and the next interval runs it again; a retention is the earliest a message may go, not when it goes. With none set, the module removes nothing.
 
-Nothing a call read or wrote stays in the module's context for the next one. The context does keep hold of a host's transaction it joined, until a call finds that the host has another one, or none.
+## Sending now
 
-## A run of the delivery
-
-A run keeps up to `MaxConcurrentDeliveries` messages in their turns at once. A slot that is free takes the next message at once, whatever the others are at, so a receiver that is slow keeps one slot busy and no other message waiting.
-
-1. **Find.** The pending messages that are due and held by no delivery, leaving out any whose subscriber and subject have an older pending message: first attempts before retries, then the longest due first. What a look found is handed out for a second; then the run looks again, so a message queued meanwhile is not kept behind a long list of retries.
-2. **Claim.** One statement takes the message for this delivery, and checks again that it may go: of two hosts that found it due, one changes the row.
-3. **Ask the host** for the subscriber. No subscriber gives the message up. A host that can't say, or has not said after 10 seconds, keeps the message waiting a minute, and counts no attempt; what went wrong on the host's side goes to the log, and the message says only that it waits.
-4. **Send**: a POST of the payload, with the subscriber's headers and the signature, within the attempt's timeout. Only the status counts, and the receiver's body is never read.
-5. **Write** the message, in a statement that checks this delivery still holds it, and then its attempt, in one transaction, within 20 seconds even while the host stops. A delivery whose hold ran out, or whose message was removed meanwhile, changes no row and writes no attempt.
-
-The hold of a claim lasts as long as the steps after it may take together: 10 seconds to get to the request, the attempt's timeout, and 20 seconds to write. A turn that took longer than its 10 seconds to get to the request, by a claim that waited on the database or a lookup that ran on, makes no request: one made so late could still be under way when another delivery takes the message.
-
-The run looks again while there may be something to find: after a look that took a whole batch, and after a turn that ended, which lets the next message of its subject go. A run that fails, as on a database that is gone for a moment, cuts off no turn under way: each ends in its own time and writes what it has sent.
-
-Every time is the host's own clock's. Hosts keep their clocks together: a host whose clock runs more than 20 seconds ahead of another's could take a message the other is still sending, and the receiver would get it twice.
-
-The job runs it every `PollInterval`, for the retries and for what another host queued, and sooner when a message is queued in its own host: as the message is committed, when the call that queued it committed it; and as the scope that queued it ends, when it is in a transaction of the host's, since the module can't see that transaction commit. A scope that lives on long after its transaction, or ends before it, leaves the message to the next look. A run that fails is logged, and the next one runs.
+`SendNow` is for a receiver that is back after being down. It puts each failed message of the subscriber back, as `Retry` does, and makes each pending one that waits for a later attempt due now, with the attempts it had left. It moves only that time, and only of a message no delivery holds: a held one is its delivery's, whose outcome sets the time anyway. A message made due still goes after the older pending ones of its subject; one put back can arrive after a newer message of its subject, as with `Retry`. Each goes as a retry, after every first attempt that is due, as it was tried before or is due later than it was queued: a subscriber's many put back at once take no new message's turn. Turns already under way go on.
 
 ## How an attempt ends
 
@@ -87,4 +71,6 @@ The module can't know the public addresses of the host's other servers, or a pub
 - **A schedule that ends.** A message is given up after its last attempt, and put back by hand: one that is retried for ever hides a receiver that is gone.
 - **A host's bad setting is an attempt.** A header or a secret that can't be sent fails the attempt, so the message ends with its schedule; counted as a wait, it would go on every minute for ever.
 - **One host makes the tables.** The setup runs any number of times, one at a time; a second host that runs it at the same moment fails at its start, and starts at its next try.
-- **Not included**: the removal of old messages, which the host does; an endpoint's suspension after repeated failures; a receiver's verification, which the specification's libraries do.
+- **A retention the host chooses.** None by default, as the history may be the host's record for longer than any default would guess; a host that sets one has its delivery remove what is done and older, in small statements that never touch a pending message.
+- **Sending now by hand, not by itself.** A receiver that is back is told by a person or its host calling `SendNow`; the module never sends a subscriber's failed messages again of its own accord, so a message that one receiver always refuses is not sent for ever.
+- **Not included**: an endpoint's suspension after repeated failures; a receiver's verification, which the specification's libraries do.

@@ -2,8 +2,9 @@ using GrayMint.Webhooks.Messages;
 
 namespace GrayMint.Webhooks.Persistence.Models;
 
-// One webhook, queued or done. Only the delivery that holds its lock changes it, but for a retry by hand; and each
-// changes it in one statement that checks it may, never by a row it read before.
+// One webhook, queued or done. Only the delivery that holds its lock changes it, but for a retry by hand and a send-now,
+// which puts a failed one back or makes a pending one that no delivery holds due now; and each changes it in one
+// statement that checks it may, never by a row it read before. A retention removes a done one, checked the same way.
 internal sealed class MessageModel
 {
     // the order the messages were queued in: of one subject, the lower goes first

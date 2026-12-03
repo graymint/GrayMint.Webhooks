@@ -12,12 +12,14 @@ and why each is where it is. Keep it, and the README, true in the same change th
    person. Examples use neutral names: a shop, an order, `example.com`.
 2. **A guard comes with its test, written so it can't pass for another reason.** Whatever keeps the webhooks right
    (a claim, a hold's end, the time a turn has, a subject's order, the address policy, the connect's check, a
-   redirect, the schedule, an expiry, a subscriber's wall, the setup's checks, what a request may be) gets a test
+   redirect, the schedule, an expiry, a subscriber's wall, the setup's checks, what a request may be, what a
+   retention removes, what a send-now moves) gets a test
    that checks exactly what it refuses, and that nothing was kept or sent. A test that needs two things to meet
    makes them meet, by the receiver's hook or the command interceptor's, and never by a sleep that hopes.
 3. **A message is one delivery's at a time.** A delivery claims it in one statement before it sends it, and writes
-   its outcome in one statement that checks it still holds it. Nothing else changes a pending message, and no row
-   is changed from a copy that was read before. A claim's hold is as long as the steps after it may take together:
+   its outcome in one statement that checks it still holds it. Nothing else changes a pending message, but a
+   send-now, which moves only the next attempt of one that no delivery holds to now; and no row is changed or
+   removed from a copy that was read before. A claim's hold is as long as the steps after it may take together:
    a step that gets more time gets it in the hold too.
 4. **A message and its attempt are written together, the message first.** The queue and the history always agree,
    and a message that was removed meanwhile gets no attempt.
