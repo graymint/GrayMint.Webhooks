@@ -1,12 +1,14 @@
 using System.Globalization;
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Sockets;
 using System.Text;
 using GrayMint.Webhooks.Persistence.Models;
 
 namespace GrayMint.Webhooks.Delivery;
 
-// Sends one message: a POST of its payload, signed, to its address, and says how the receiver took it.
+// Sends one message: a POST of its payload, signed, to its address, and says how the receiver took it. A subscriber's
+// message goes signed as Standard Webhooks says, or as a Security Event Token, which RFC 8935 has taken with 202 alone.
 // The client is the sender's own, so no setting of a host can lift what guards the host's network: every address is
 // judged as the socket connects to it, a redirect is an answer and never followed, and no cookie or proxy is used.
 internal sealed class WebhookSender : IDisposable
@@ -49,10 +51,21 @@ internal sealed class WebhookSender : IDisposable
     {
         var attemptTime = _timeProvider.GetUtcNow();
         var startTimestamp = _timeProvider.GetTimestamp();
-        var url = new Uri(message.Url);
+
+        // the subscriber's address now, or the one the message was queued with, which its queueing checked
+        var url = subscriber.Url ?? (message.Url == null ? null : new Uri(message.Url));
+        if (url == null)
+            return Unsent("The message has no address, and its subscriber gives none.", canChange: true);
+
+        if (!url.IsAbsoluteUri || (url.Scheme != Uri.UriSchemeHttps && url.Scheme != Uri.UriSchemeHttp) ||
+            url.UserInfo.Length != 0)
+            return Unsent("The subscriber's address is not an absolute http or https one with no user name or password.",
+                canChange: true);
+
+        // a subscriber's address now is the host's setting, which may change by the next attempt; a queued one never does
         var refusal = WebhookAddressPolicy.FindRefusal(url, _options.AllowInsecureTargets);
         if (refusal != null)
-            return new WebhookSendResult { Kind = WebhookSendKind.GivenUp, Error = refusal };
+            return Unsent(refusal, canChange: subscriber.Url != null);
 
         // one timeout for the whole attempt: the address lookup, the connect and the receiver's answer
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -60,15 +73,23 @@ internal sealed class WebhookSender : IDisposable
         try {
             using var request = CreateRequest(message, url, subscriber, attemptTime);
 
-            // only the status counts: the receiver's body is never read
+            // Only the status counts: the receiver's body is never read. A token is taken with 202 alone: another
+            // answer of success, as a page that answers every address with 200, would take a message nobody read.
             using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
             var statusCode = (int)response.StatusCode;
-            if (response.IsSuccessStatusCode)
+            var isToken = subscriber.SecurityEventToken != null;
+            if (isToken ? response.StatusCode == HttpStatusCode.Accepted : response.IsSuccessStatusCode)
                 return Attempted(WebhookSendKind.Succeeded, statusCode, null);
 
+            var error = $"The receiver answered {statusCode} ({response.StatusCode}).";
+            if (isToken && response.IsSuccessStatusCode)
+                error += " A Security Event Token is taken with 202 alone.";
+
             return Attempted(
-                response.StatusCode == HttpStatusCode.Gone ? WebhookSendKind.FailedForGood : WebhookSendKind.Failed,
-                statusCode, $"The receiver answered {statusCode} ({response.StatusCode}).");
+                response.StatusCode == HttpStatusCode.Gone && !_options.IsEndless
+                    ? WebhookSendKind.FailedForGood
+                    : WebhookSendKind.Failed,
+                statusCode, error);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
             return new WebhookSendResult { Kind = WebhookSendKind.Canceled };
@@ -92,6 +113,15 @@ internal sealed class WebhookSender : IDisposable
                 Error = error
             };
         }
+
+        // No request was made. A cause that no later attempt can find otherwise gives the message up, but under a
+        // schedule without end; one that may change by then is an attempt that failed, as a bad setting of the host's is.
+        WebhookSendResult Unsent(string error, bool canChange)
+        {
+            return canChange || _options.IsEndless
+                ? Attempted(WebhookSendKind.Failed, null, error)
+                : new WebhookSendResult { Kind = WebhookSendKind.GivenUp, Error = error };
+        }
     }
 
     public void Dispose()
@@ -111,7 +141,6 @@ internal sealed class WebhookSender : IDisposable
         };
 
         try {
-            request.Content = new StringContent(message.Payload, Encoding.UTF8, "application/json");
             request.Headers.UserAgent.ParseAdd(_options.UserAgent);
             foreach (var (name, value) in subscriber.Headers) {
                 if (OwnHeaders.Contains(name))
@@ -120,6 +149,25 @@ internal sealed class WebhookSender : IDisposable
                 request.Headers.Add(name, value);
             }
 
+            // The token is the body and its own signature, with the id and the time inside it, so no header says them
+            // apart from it, unsigned. A receiver answers an error in JSON (RFC 8935), which the request's own Accept says.
+            if (subscriber.SecurityEventToken is { } token) {
+                if (subscriber.SigningSecrets.Count != 0)
+                    throw new FormatException(
+                        "A subscriber's messages are signed one way: by its secrets, or as Security Event Tokens.");
+
+                if (request.Headers.Accept.Count != 0)
+                    throw new FormatException("A subscriber's header can't be Accept, which a Security Event Token's request sets.");
+
+                request.Content = new ByteArrayContent(
+                    Encoding.ASCII.GetBytes(WebhookEventTokens.Create(token, messageId, attemptTime, message.Payload)));
+
+                request.Content.Headers.ContentType = new MediaTypeHeaderValue(WebhookEventTokens.MediaType);
+                request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+                return request;
+            }
+
+            request.Content = new StringContent(message.Payload, Encoding.UTF8, "application/json");
             request.Headers.Add(WebhookSignature.IdHeader, messageId);
             request.Headers.Add(WebhookSignature.TimestampHeader, unixSeconds.ToString(CultureInfo.InvariantCulture));
             request.Headers.Add(WebhookSignature.SignatureHeader,

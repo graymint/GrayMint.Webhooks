@@ -16,6 +16,10 @@ public interface IWebhookSubscribers
     /// </summary>
     /// <param name="message">The message.</param>
     /// <param name="cancellationToken">The token that cancels the call: the host is stopping, or the ten seconds are over.</param>
-    /// <returns>The subscriber, or null when it is no more, which gives the message up.</returns>
+    /// <returns>
+    /// The subscriber, or null when it is no more, which gives the message up; under a schedule without end
+    /// (<see cref="WebhookDeliveryOptions.RetryInterval"/> with no <see cref="WebhookDeliveryOptions.MaxAttempts"/>), an
+    /// attempt that fails, as the host may find it again.
+    /// </returns>
     Task<WebhookSubscriber?> Find(WebhookMessage message, CancellationToken cancellationToken);
 }

@@ -103,6 +103,34 @@ public class SetupTest : TestBase
             exception.Message);
     }
 
+    // Tables of version 1, where a message's address was required, are taken to this version in place, by any number of
+    // setups: a message queued before keeps its address, and one with none can be queued after.
+    [TestMethod]
+    [EveryDatabase]
+    public async Task Setup_takes_tables_of_version_1_to_this_one_and_keeps_their_messages(TestDatabaseProvider provider)
+    {
+        await using var host = await CreateTestWebhookHost(provider);
+        var before = await host.Queue(new Uri("https://example.com/webhooks"));
+        await using (var dbContext = host.CreateDbContext()) {
+            await dbContext.Database.ExecuteSqlRawAsync(provider == TestDatabaseProvider.PostgreSql
+                ? $"ALTER TABLE \"{WebhooksSchema.Name}\".\"{WebhooksSchema.MessagesTable}\" ALTER COLUMN \"Url\" SET NOT NULL"
+                : $"ALTER TABLE [{WebhooksSchema.Name}].[{WebhooksSchema.MessagesTable}] ALTER COLUMN [Url] " +
+                  $"nvarchar({WebhookLimits.MaxUrlLength}) NOT NULL");
+
+            await dbContext.Metadata.ExecuteUpdateAsync(setters => setters.SetProperty(x => x.SchemaVersion, 1));
+        }
+
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => Start(host), "version 1 is not this build's");
+        await host.Services.UseGrayMintWebhooks(TestCt);
+        await host.Services.UseGrayMintWebhooks(TestCt);
+        await Start(host);
+
+        await using var check = host.CreateDbContext();
+        Assert.AreEqual(WebhooksSchema.Version, (await check.Metadata.AsNoTracking().SingleAsync()).SchemaVersion);
+        Assert.AreEqual(new Uri("https://example.com/webhooks"), (await host.Get(before.MessageId)).Url);
+        Assert.IsNull((await host.Queue(url: null, subject: "after")).Url);
+    }
+
     [TestMethod]
     [EveryDatabase]
     public async Task Start_refuses_tables_of_another_version(TestDatabaseProvider provider)

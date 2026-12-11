@@ -1,8 +1,8 @@
 # GrayMint.Webhooks
 
 The webhooks a host sends: queued in tables of their own on PostgreSQL or SQL Server, in the host's transaction when it
-has one open, and delivered by any of its hosts with retries, signed as the Standard Webhooks specification says, to
-public https addresses only.
+has one open, and delivered by any of its hosts on the schedule the host sets, signed as the Standard Webhooks
+specification says or as Security Event Tokens with the host's own key, to public https addresses only.
 Read [docs/design.md](docs/design.md) before changing code: it says what the code holds, what the database holds,
 and why each is where it is. Keep it, and the README, true in the same change that makes them wrong.
 

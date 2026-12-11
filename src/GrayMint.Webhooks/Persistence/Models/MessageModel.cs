@@ -15,7 +15,8 @@ internal sealed class MessageModel
     public required string SubscriberId { get; init; }
     public string? Subject { get; init; }
     public required string EventType { get; init; }
-    public required string Url { get; init; }
+    // null: it goes where its subscriber says, at each attempt
+    public string? Url { get; init; }
     public required string Payload { get; init; }
     public required DateTime CreatedTime { get; init; }
 

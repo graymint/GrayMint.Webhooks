@@ -30,6 +30,8 @@ internal sealed class WebhookTurn(
     private const string LookupFailedError = "The host could not look up the message's subscriber; the message waits.";
     private const string LateError = "The host took too long to get the message ready; the message waits.";
 
+    private readonly WebhookSchedule _schedule = new(options);
+
     // A message that may go now: pending, due, held by no delivery, and with no older pending message of its
     // subscriber and subject, which goes first. An older one that fails keeps the later ones waiting until it is
     // delivered or given up.
@@ -101,8 +103,15 @@ internal sealed class WebhookTurn(
             var subscriber = await scopeServices.GetRequiredService<IWebhookSubscribers>()
                 .Find(message.ToDto(), lookupTimeout.Token);
 
+            // under a schedule without end the host may find the subscriber again, as when its setting lists it once more
             if (subscriber == null)
-                return new WebhookSendResult { Kind = WebhookSendKind.GivenUp, Error = "The subscriber is no more." };
+                return options.IsEndless
+                    ? new WebhookSendResult {
+                        Kind = WebhookSendKind.Failed,
+                        AttemptTime = timeProvider.GetUtcNow().UtcDateTime,
+                        Error = "The host has no subscriber for the message now; the message waits."
+                    }
+                    : new WebhookSendResult { Kind = WebhookSendKind.GivenUp, Error = "The subscriber is no more." };
 
             // The hold leaves this long to get to the request. After a claim that waited on the database, or a lookup
             // that ran on past its token, a request could still be under way when another delivery takes the message.
@@ -198,17 +207,19 @@ internal sealed class WebhookTurn(
         return true;
     }
 
-    // When a message whose attempt failed goes again: after the wait of that attempt's number. Null past the last
-    // wait, or when the wait would end at the message's expiry or after it: the message is given up.
+    // When a message whose attempt failed goes again: after the wait of that attempt's number. Null when its schedule
+    // has no next attempt, or when the wait would end at the message's expiry or after it: the message is given up.
     private DateTime? FindRetryTime(MessageModel message, int attemptCount, DateTime now)
     {
-        if (attemptCount > options.RetryDelays.Count)
+        if (_schedule.GetRetryWait(attemptCount) is not { } wait)
             return null;
 
-        var retryTime = now + options.RetryDelays[attemptCount - 1];
+        var retryTime = now + wait;
         return retryTime >= message.ExpirationTime ? null : retryTime;
     }
 
+    // A failed attempt and a message given up are warnings, as a subscriber's receiver is the subscriber's to keep up;
+    // a host that must hear of them has them as errors (UndeliveredErrorInterval), its subscriber named.
     private void LogOutcome(MessageModel message, WebhookSendResult result, int attemptCount, WebhookMessageStatus status)
     {
         var messageId = WebhookIds.FormatMessageId(message.Uid);
@@ -218,15 +229,32 @@ internal sealed class WebhookTurn(
                 break;
 
             case WebhookSendKind.Failed:
-                logger.LogWarning(
-                    "A webhook's attempt failed. MessageId: {MessageId}, Attempt: {AttemptCount}, GivenUp: {IsGivenUp}, Error: {Error}",
-                    messageId, attemptCount, status == WebhookMessageStatus.Failed, result.Error);
+                var isGivenUp = status == WebhookMessageStatus.Failed;
+                if (isGivenUp
+                        ? _schedule.IsUndeliveredError
+                        : _schedule.IsErrorDue(attemptCount, message.CreatedTime, message.LastAttemptTime, result.AttemptTime))
+                    logger.LogError(
+                        "A webhook is not delivered: its attempt failed. MessageId: {MessageId}, SubscriberId: {SubscriberId}, " +
+                        "Subject: {Subject}, EventType: {EventType}, Attempt: {AttemptCount}, GivenUp: {IsGivenUp}, Error: {Error}",
+                        messageId, message.SubscriberId, message.Subject, message.EventType, attemptCount, isGivenUp,
+                        result.Error);
+                else
+                    logger.LogWarning(
+                        "A webhook's attempt failed. MessageId: {MessageId}, Attempt: {AttemptCount}, GivenUp: {IsGivenUp}, Error: {Error}",
+                        messageId, attemptCount, isGivenUp, result.Error);
 
                 break;
 
             case WebhookSendKind.FailedForGood:
             case WebhookSendKind.GivenUp:
-                logger.LogWarning("A webhook was given up. MessageId: {MessageId}, Error: {Error}", messageId, result.Error);
+                if (_schedule.IsUndeliveredError)
+                    logger.LogError(
+                        "A webhook was given up. MessageId: {MessageId}, SubscriberId: {SubscriberId}, Subject: {Subject}, " +
+                        "EventType: {EventType}, Error: {Error}",
+                        messageId, message.SubscriberId, message.Subject, message.EventType, result.Error);
+                else
+                    logger.LogWarning("A webhook was given up. MessageId: {MessageId}, Error: {Error}", messageId, result.Error);
+
                 break;
 
             // a postponed turn logged its cause as it happened, and a canceled one has nothing to say

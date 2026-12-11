@@ -9,8 +9,12 @@ public sealed class WebhookMessageCreateRequest
     /// </summary>
     public required string SubscriberId { get; init; }
 
-    /// <summary>The address the message goes to: absolute, http or https, with no user name or password.</summary>
-    public required Uri Url { get; init; }
+    /// <summary>
+    /// The address the message goes to: absolute, http or https, with no user name or password. Null for a message that
+    /// goes where its subscriber says at each attempt (<see cref="Delivery.WebhookSubscriber.Url"/>), as for a host whose
+    /// subscribers' addresses are its own settings.
+    /// </summary>
+    public Uri? Url { get; init; }
 
     /// <summary>The kind of event the message tells of, such as <c>order.paid</c>.</summary>
     public required string EventType { get; init; }

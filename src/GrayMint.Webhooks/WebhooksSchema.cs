@@ -21,6 +21,6 @@ public static class WebhooksSchema
     public const string MetadataTable = "Metadata";
 
     // The shape the model gives the tables. A change to them raises it, with a step of the setup that takes tables of
-    // the version before to it; the start refuses tables of any other version.
-    internal const int Version = 1;
+    // the version before to it; the start refuses tables of any other version. 2: a message's address may be null.
+    internal const int Version = 2;
 }

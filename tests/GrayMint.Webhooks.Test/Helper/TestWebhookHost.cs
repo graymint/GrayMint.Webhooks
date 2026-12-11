@@ -144,8 +144,9 @@ public sealed class TestWebhookHost : IAsyncDisposable
         await scope.ServiceProvider.GetRequiredService<TestShopDbContext>().Database.EnsureCreatedAsync(CancellationToken);
     }
 
-    public async Task<WebhookMessage> Queue(Uri url, string? subject = null, TimeSpan? lifetime = null,
-        string subscriberId = SubscriberId)
+    // with no address, a message goes where its subscriber says at each attempt
+    public async Task<WebhookMessage> Queue(Uri? url, string? subject = null, TimeSpan? lifetime = null,
+        string subscriberId = SubscriberId, string payload = Payload)
     {
         await using var scope = Services.CreateAsyncScope();
         return await scope.ServiceProvider.GetRequiredService<WebhookMessageService>().Create(
@@ -153,7 +154,7 @@ public sealed class TestWebhookHost : IAsyncDisposable
                 SubscriberId = subscriberId,
                 Url = url,
                 EventType = "order.paid",
-                Payload = Payload,
+                Payload = payload,
                 Subject = subject,
                 Lifetime = lifetime
             }, CancellationToken);

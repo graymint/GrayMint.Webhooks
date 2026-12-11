@@ -86,8 +86,32 @@ internal static class WebhooksSetup
             throw new InvalidOperationException(
                 $"Only some of the webhooks' tables are in the schema {WebhooksSchema.Name}, and the setup " +
                 "doesn't know how they came to be so. It changed nothing.");
+        else
+            await Upgrade(dbContext, cancellationToken);
 
         await session.Commit(cancellationToken);
+    }
+
+    // Takes tables of an older version to this one, a step at a time, in the setup's transaction: a step that fails
+    // leaves them as they were. Tables of a later version, or of none, stay as they are, for the start to refuse. Each
+    // step's statement is one that changes nothing when run again, and the version moves only from the one it read, so
+    // two hosts that take the same step one after another take it once.
+    private static async Task Upgrade(WebhooksDbContext dbContext, CancellationToken cancellationToken)
+    {
+        var versions = await dbContext.Metadata
+            .AsNoTracking()
+            .Select(x => x.SchemaVersion)
+            .ToArrayAsync(cancellationToken);
+
+        if (versions is not [1])
+            return;
+
+        await dbContext.Database.ExecuteSqlRawAsync(WebhookDialect.AllowMessageWithoutUrlSql(dbContext.Database),
+            cancellationToken);
+
+        await dbContext.Metadata
+            .Where(x => x.MetadataId == WebhooksDbContext.MetadataRowId && x.SchemaVersion == 1)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.SchemaVersion, 2), cancellationToken);
     }
 
     // A strategy that retries on failure refuses a transaction begun outside it, so every call that writes would

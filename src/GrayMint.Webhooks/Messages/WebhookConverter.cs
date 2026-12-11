@@ -12,7 +12,7 @@ internal static class WebhookConverter
             SubscriberId = model.SubscriberId,
             Subject = model.Subject,
             EventType = model.EventType,
-            Url = new Uri(model.Url),
+            Url = model.Url == null ? null : new Uri(model.Url),
             Payload = model.Payload,
             Status = model.Status,
             AttemptCount = model.AttemptCount,

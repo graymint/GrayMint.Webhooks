@@ -422,8 +422,9 @@ public class DeliveryTest : TestBase
     public async Task Message_waits_when_the_lookup_of_its_subscriber_does_not_end(TestDatabaseProvider provider,
         bool onHostConnection)
     {
+        // seconds, not less: the turn after it, with a lookup that answers, must get ready within the time on a busy database
         await using var host = await CreateHost(provider, onHostConnection,
-            options => options.StartTimeout = TimeSpan.FromMilliseconds(300));
+            options => options.StartTimeout = TimeSpan.FromSeconds(2));
 
         await using var receiver = await StartTestReceiver();
         var message = await host.Queue(receiver.Url("/webhooks"));
@@ -447,15 +448,17 @@ public class DeliveryTest : TestBase
     public async Task Message_waits_when_its_lookup_answers_only_after_the_time_its_hold_leaves(TestDatabaseProvider provider,
         bool onHostConnection)
     {
+        // Seconds, not less: on the host's connection the lookup reads the host's table first, under the same time,
+        // and a database busy with every other test may take some hundreds of milliseconds for it.
         await using var host = await CreateHost(provider, onHostConnection,
-            options => options.StartTimeout = TimeSpan.FromMilliseconds(300));
+            options => options.StartTimeout = TimeSpan.FromSeconds(2));
 
         await using var receiver = await StartTestReceiver();
         var message = await host.Queue(receiver.Url("/webhooks"));
         var now = host.Time.GetUtcNow().UtcDateTime;
 
         // a lookup that goes on past its token: a request begun so late could be under way when the hold is over
-        host.Subscribers.BeforeAnswer = _ => Task.Delay(TimeSpan.FromMilliseconds(700), TestCt);
+        host.Subscribers.BeforeAnswer = _ => Task.Delay(TimeSpan.FromSeconds(3), TestCt);
         var result = await host.Deliver();
 
         Assert.AreEqual(0, result.SucceededCount + result.FailedCount);
@@ -467,8 +470,9 @@ public class DeliveryTest : TestBase
     public async Task Message_waits_when_its_claim_took_longer_than_the_time_its_hold_leaves(TestDatabaseProvider provider,
         bool onHostConnection)
     {
+        // seconds, not less: the turn after it, with no delay, must get ready within the time on a busy database
         await using var host = await CreateHost(provider, onHostConnection,
-            options => options.StartTimeout = TimeSpan.FromMilliseconds(300));
+            options => options.StartTimeout = TimeSpan.FromSeconds(2));
 
         await using var receiver = await StartTestReceiver();
         var message = await host.Queue(receiver.Url("/webhooks"));
@@ -476,7 +480,7 @@ public class DeliveryTest : TestBase
 
         // as a claim that waited for another transaction to let go of the row: the hold is counted from before it
         host.Commands.BeforeCommand = command => TestCommandInterceptor.IsClaim(command)
-            ? Task.Delay(TimeSpan.FromMilliseconds(700))
+            ? Task.Delay(TimeSpan.FromSeconds(3))
             : Task.CompletedTask;
 
         var result = await host.Deliver();

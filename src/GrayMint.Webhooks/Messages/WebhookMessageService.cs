@@ -51,7 +51,7 @@ public sealed class WebhookMessageService : IDisposable
             SubscriberId = request.SubscriberId,
             Subject = request.Subject,
             EventType = request.EventType,
-            Url = request.Url.AbsoluteUri,
+            Url = request.Url?.AbsoluteUri,
             Payload = request.Payload,
             CreatedTime = now.UtcDateTime,
             LifetimeMilliseconds = lifetimeMilliseconds,
@@ -325,7 +325,14 @@ public sealed class WebhookMessageService : IDisposable
         if (request.Subject != null)
             ThrowIfNotKey(request.Subject, WebhookLimits.MaxSubjectLength, "A subject", nameof(request));
 
-        ArgumentNullException.ThrowIfNull(request.Url, nameof(request));
+        // it is kept in whole milliseconds
+        if (request.Lifetime < TimeSpan.FromMilliseconds(1))
+            throw new ArgumentException("A message's lifetime is a millisecond or more, or null.", nameof(request));
+
+        // none: the subscriber says where the message goes, at each attempt
+        if (request.Url == null)
+            return;
+
         if (!request.Url.IsAbsoluteUri || (request.Url.Scheme != Uri.UriSchemeHttps && request.Url.Scheme != Uri.UriSchemeHttp))
             throw new ArgumentException("A webhook goes to an absolute http or https address.", nameof(request));
 
@@ -336,10 +343,6 @@ public sealed class WebhookMessageService : IDisposable
         if (request.Url.AbsoluteUri.Length > WebhookLimits.MaxUrlLength)
             throw new ArgumentException($"A webhook's address has up to {WebhookLimits.MaxUrlLength} characters.",
                 nameof(request));
-
-        // it is kept in whole milliseconds
-        if (request.Lifetime < TimeSpan.FromMilliseconds(1))
-            throw new ArgumentException("A message's lifetime is a millisecond or more, or null.", nameof(request));
     }
 
     private static void ThrowIfNotKey([NotNull] string? value, int maxLength, string name, string paramName)

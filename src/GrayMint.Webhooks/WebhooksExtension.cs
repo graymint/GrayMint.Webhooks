@@ -132,9 +132,11 @@ public static class WebhooksExtension
 
     /// <summary>
     /// Makes the tables when they are not there, and on a connection of the module's own the database too, before
-    /// the host starts. It needs a login that may make them, and can run any number of times, one at a time: one
-    /// host runs it, and the others check the tables at their start. It refuses a database with only some of the
-    /// tables, or with tables of another version, and changes nothing in it.
+    /// the host starts; takes tables of an older version to this one, a step at a time. It needs a login that may make
+    /// them, and can run any number of times, one at a time: one host runs it, and the others check the tables at their
+    /// start, which refuses tables of another version. A step is one way: a host of an older build refuses the tables
+    /// after it. It refuses a database with only some of the tables, or with tables of a later version, and changes
+    /// nothing in it.
     /// </summary>
     /// <param name="serviceProvider">The host's services, with the module registered.</param>
     /// <param name="cancellationToken">The token that cancels the setup.</param>

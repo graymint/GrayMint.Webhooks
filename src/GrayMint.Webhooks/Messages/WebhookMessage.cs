@@ -15,8 +15,11 @@ public sealed class WebhookMessage
     /// <summary>The kind of event the message tells of, such as <c>order.paid</c>.</summary>
     public required string EventType { get; init; }
 
-    /// <summary>The address the message goes to.</summary>
-    public required Uri Url { get; init; }
+    /// <summary>
+    /// The address the message was queued with, or null for one that goes where its subscriber says at each attempt
+    /// (<see cref="Delivery.WebhookSubscriber.Url"/>).
+    /// </summary>
+    public required Uri? Url { get; init; }
 
     /// <summary>The request's body, as it is sent.</summary>
     public required string Payload { get; init; }

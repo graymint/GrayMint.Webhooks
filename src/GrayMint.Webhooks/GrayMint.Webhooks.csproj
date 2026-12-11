@@ -3,7 +3,7 @@
 	<PropertyGroup>
 		<TargetFramework>net11.0</TargetFramework>
 		<IsPackable>true</IsPackable>
-		<Description>The webhooks an app sends: queued in tables of their own on PostgreSQL or SQL Server, in the app's own transaction when it has one, and delivered by any of its hosts with retries, signed as the Standard Webhooks specification says, to public https addresses only.</Description>
+		<Description>The webhooks an app sends: queued in tables of their own on PostgreSQL or SQL Server, in the app's own transaction when it has one, and delivered by any of its hosts on the schedule the host sets, signed as the Standard Webhooks specification says or as Security Event Tokens with the host's own key, to public https addresses only.</Description>
 		<!-- The public API's docs ship in the package, and a public member without them fails the build. -->
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
 		<WarningsAsErrors>$(WarningsAsErrors);CS1573;CS1574;CS1591</WarningsAsErrors>
@@ -17,6 +17,13 @@
 	<!-- the exception of an id that names nothing -->
 	<ItemGroup>
 		<PackageReference Include="GrayMint.Common" Version="2.1.320" />
+	</ItemGroup>
+
+	<!-- a subscriber's messages as Security Event Tokens, signed with the host's own key -->
+	<ItemGroup>
+		<PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" Version="8.25.0" />
+		<!-- above the version the token library asks for, which has a known vulnerability (GHSA-jhxf-6qff-p2jg) -->
+		<PackageReference Include="Microsoft.Bcl.Cryptography" Version="11.0.1" />
 	</ItemGroup>
 
 	<ItemGroup>
